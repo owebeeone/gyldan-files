@@ -10,8 +10,9 @@ separately from the platform mechanisms chosen to provide it.
 ## 1. Responsibility and scope
 
 This repository owns the operating-system boundary: file I/O, physical file
-identity, folders, staged publication of names, exclusive nonblocking locks,
-address reservation and mapping, durable flush, boot identity and OS-backed
+identity, folders, staged publication of names, shared/exclusive nonblocking locks,
+address reservation and mapping, durable flush, filesystem read-only guards,
+boot identity and OS-backed
 random UUIDs. It understands bytes, names and handles; it never interprets a
 database header, journal frame, segment, generation or model object.
 
@@ -28,7 +29,7 @@ their formats and recovery policy. Do not add model knowledge, a new Gyldan
 dependency, format migration or an external-library change to solve a local
 platform problem.
 
-FILES-1 and TEST-20 through TEST-40 need one explicit interpretation: the
+FILES-1 and TEST-41 establish that the
 exclusive OS boundary applies to production database code. The test-only
 gyldan-testing harness must also create temporary files and spawn/kill helper
 processes under its own requirements and base-only dependency. It does not
@@ -45,8 +46,8 @@ The proposed modules separate protocol from system calls:
 | `basic_file.h` | Header-only I/O loops, range checks and file-health state machine over a platform policy. |
 | `basic_folder.h` | Header-only staged-create protocol and its cleanup ownership. |
 | `memory_file.h`, `memory_folder.h`, `memory_lock.h` | Deterministic in-memory bindings and fault/crash controls. |
-| `mapping.h`, `address_reservation.h` | Mapping and anonymous reservation ownership, growth, protection and flush contracts. |
-| `system_sources.h` | Boot source and v4 UUID source over selected platform operations. |
+| `mapping.h`, `address_reservation.h` | Fixed whole-file mappings, writable zero-filled anonymous reservations, protection and flush contracts. |
+| `system_sources.h` | Boot/process identities and v4 UUID source over selected platform operations. |
 | `platform/<system>/` | One selected binding for macOS, Linux or Windows, with identically named headers and a platform translation unit where needed for OS calls. |
 | `tests/worlds.h` | Disk and memory worlds, fault schedules and native process fixtures. |
 
@@ -82,22 +83,25 @@ per-open handle state; a fresh folder open creates a new handle state over
 the same contents. Destructors release resources without throwing or claiming
 that a close makes bytes durable. Explicit operations report failures.
 
-All public sizes and positions use semantic types. Raw descriptors, handles,
-offsets and integer error codes stay in platform adapters. `IoError` reports
-both a named operation and a named reason, with optional native diagnostics;
-suggested reasons include permission, absent, exhausted, unsupported,
-interrupted, failed, invalid_range and poisoned. `LockBusy` has a named busy
-reason. Distinguish refusal from I/O failure. Add operation names for folder
+All public sizes and positions use semantic types. Raw descriptors, handles
+and native offsets stay in platform adapters. `IoError` retains the failed
+operation, the system's error code and the file/folder subject as FILES-8
+requires; additional named classifications are a design choice. Missing
+names use `NotFound`, taken names use `Creation::name_taken`, and contention
+uses `LockBusy`. Permission or inspection/listing/removal failure is an I/O
+error, never missing or busy. Add operation names for folder
 sync, positional write, protection, boot identity and entropy rather than
 mislabeling them as append or lock errors. Error text is built only on a
 failure, following BASE-60 through BASE-62.
 
 ## 4. File contract and health state machine
 
-The basic `File` contract remains `length`, positional `read`, `append`,
-`sync` and shrinking `truncate`. `read(at, count)` returns fewer bytes only
-at EOF. Its arithmetic is checked before entering the OS; a huge requested
-length is never narrowed silently. Short successful reads/writes and safe
+The `File` contract includes `length`, positional `read`, `append`, bounded
+`write_at`, `sync`, shrinking `truncate`, `allocate` and the proposed
+`make_read_only()` filesystem guard. `read(at, count)`
+returns fewer bytes only at EOF. Its arithmetic is checked before entering
+the OS; a huge requested length is never narrowed silently. Short successful
+reads/writes and safe
 interrupted calls are completed in the platform loop. An unrecoverable append
 failure reports no completed-byte count: some bytes may have reached the file.
 Append ordering assumes the caller owns the writer lock; this layer does not
@@ -107,19 +111,19 @@ The handle has named states:
 
 | State | Allowed operations and transition |
 | --- | --- |
-| healthy | Reads, appends, sync and truncation. A successful sync records the flushed extent. |
-| sync_failed | Reads and recovery truncation only. Appends, positional writes and sync refuse before making an OS call. |
-| recovery_truncated | A successful shrink supplied by the owner has removed the failed append region. Only the recovery sync may make the retained state durable. |
+| healthy | Reads, appends, bounded writes, sync and truncation. A successful sync records the bytes made durable. |
+| sync_failed | Reads, length/identity queries and cutback remain available. Appends, positional writes and sync refuse before making an OS call; no unrelated operation clears the failure. |
 | closed | No operation except destruction or move replacement. |
 
 A failed sync enters `sync_failed` even if some or all bytes actually reached
-storage. A successful truncation never proves the retained bytes durable;
-its following sync is necessary. A failed recovery sync re-enters
-`sync_failed`. A failed truncation leaves the poison intact. The owner supplies
-the rollback boundary because only it knows the commit boundaries. No
-`heal()` operation can clear this health state; that name controls injected
-faults only. A recovered handle can become healthy after the recovery sync,
-but a stopped journal writer remains stopped under JRN-34 and JRN-35.
+storage. A successful cutback clears the operation refusal in FILES-13 but
+never proves retained bytes durable or restores overwritten bytes. A failed
+cutback leaves the poison intact. The owner supplies the cutback boundary
+and decides whether another sync is safe; files has no commit-boundary
+knowledge. `truncate(count)` never lengthens: a count above the present length
+is a no-op and does not constitute recovery cutback. `heal()` controls injected
+faults only. Clearing file-handle poison never revives a stopped journal
+writer under JRN-34 and JRN-35.
 
 Ordinary reads and physical-identity queries remain available after poison so
 that the journal can diagnose its end. A new open has a new file object, but
@@ -127,21 +131,51 @@ that is not a declaration that the old writes succeeded: journal recovery
 must still determine the state from bytes. Separate handles do not share a
 process-global poison cache.
 
-### Required additional capability: bounded writes
+### Bounded writes
 
-The proposed requirements interface omits an operation needed by JRN-51's
-end record and MAP-21's seal header. A separate proposed `MutableFile`
-capability adds `write_at(ByteOffset, ByteView)` for a range already within
-the file. `File` remains sufficient for sequential framing and read-only
-consumers. Both disk and memory bindings implement the extension. It cannot
-grow the file, promises no atomicity and reports no partial byte count on
-failure. It shares the sync-poison state.
+FILES-17 requires `write_at(ByteOffset, ByteView)` on `File` for a range
+already within the file. Both disk and memory bindings implement it. It
+cannot grow the file, rejects an out-of-bounds range before writing,
+promises no atomicity and reports no partial byte count on failure. It
+shares the sync-poison state. The same file sync covers appends and these
+overwrites. The journal uses it for the two end-record slots of JRN-54;
+JRN-31 and JRN-55 own their durability ordering and recovery rules.
 
 Truncation after failed append can remove newly appended bytes; it cannot
 undo earlier positional overwrites. The journal must validate redundant end
 slots rather than assume its older slot was restored. A mapped-file owner
 whose durable header write failed abandons trust and rebuilds/reopens through
 its own protocol. Files does not claim truncation repairs arbitrary formats.
+
+### Filesystem read-only guard
+
+FILES-18 adds `File::make_read_only()` because mapping protection and byte
+writes do not change filesystem permission metadata. Apply it through the
+already-open file object, retaining physical identity rather than resolving
+a pathname again. The POSIX binding uses the descriptor's mode with write
+bits removed via [fchmod](https://www.man7.org/linux/man-pages/man2/fchmod.2.html).
+The Windows binding preserves other attributes while setting
+`FILE_ATTRIBUTE_READONLY` through
+[SetFileInformationByHandle with FileBasicInfo](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle).
+The existing handle must have the metadata access needed for that operation;
+platform opening policy arranges it for files the caller may finish.
+
+This is a filesystem guard, distinct from `Mapping::make_read_only()` and
+its address-space write fault. Existing writable descriptors and mappings
+may remain writable; privileges, ACLs and filesystem semantics can also
+limit the guard's effect. No ACL rewriting or hostile-writer protection is
+promised. The operation changes neither file bytes nor length, and supplies
+no checksum, seal or durability evidence. A public permission query is not
+needed and no reader may skip validation based on permission state.
+
+Mapped owns the required sequence: make the body durable, use the existing
+bounded write for its seal, sync that seal, then call this setter. Files
+does not interpret that seal. Failure raises `IoError` with proposed operation
+`make_file_read_only`, native code and subject; it neither erases prior sync
+success nor truncates or rewrites contents. A failed permission update is
+not a failed file-byte sync and does not enter `sync_failed` by itself.
+Permission metadata may need reapplication after a crash; its presence or
+absence never changes content-validation rules.
 
 ## 5. Durability and the boundary of a guarantee
 
@@ -156,24 +190,25 @@ Apple documents that [F_FULLFSYNC](https://developer.apple.com/library/archive/d
 requests flushing of the drive cache in addition to the work of `fsync`.
 
 These guarantees assume a filesystem/device honoring successful flushes.
-Unsupported operations are reported as such, never replaced silently by a
-weaker success. Loss or corruption of a volume during the same boot is not
+FILES-16 explicitly permits the ordinary sync when the filesystem does not
+offer the stronger device-reaching call; lack of that call alone is not an
+error. The platform policy distinguishes unsupported stronger sync from a
+real failure of the selected operation and exposes its selected capability
+to tests. Loss or corruption of a volume during the same boot is not
 detected by a boot identifier. Nothing here makes raw mapped loads immune to
 OS page-in faults; tests isolate such faults in helper processes. Recovery
 after a mapped access failure belongs to shared/mapped, not a signal handler
 that pretends an arbitrary C++ dereference succeeded.
 
-Folder-entry durability is separate from file-byte durability. On POSIX,
-sync the containing directory after publishing/removing a name; on macOS the
-selected policy must also complete the required device barrier. On Windows,
-the proposed policy uses no-replace publication with write-through semantics
-and flushes the affected file/namespace metadata as required by the selected
-filesystem. Do not claim that `FlushFileBuffers` on an arbitrary directory
-handle is a portable equivalent of POSIX directory sync: Microsoft's
+Folder-entry durability is separate from file-byte durability. On a system
+that supports it, sync the containing directory after changing names. Where
+the system cannot sync a folder itself, FILES-28 makes `Folder::sync()` a
+no-op and requires the newly named file to be synced after publication.
+The platform binding implements this capability route rather
+than inventing an unsupported-directory refusal. Microsoft's
 [directory-handle documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/obtaining-a-handle-to-a-directory)
-does not establish that contract. The Windows namespace durability path is a
-first implementation feasibility gate in section 13, not a silently weakened
-FILES-20 guarantee.
+does not establish a portable directory-flush equivalent. Section 13 verifies
+the FILES-28 route on Windows with the supported local-filesystem configuration.
 
 ## 6. Folder and staged-creation protocol
 
@@ -186,6 +221,10 @@ defines database replay order. Catalog controls database naming and file
 headers. Files owns a reserved temporary-name namespace disjoint from names
 accepted for final publication. It exposes `is_staging_name` and `leftovers`
 so catalog can ignore staging entries without understanding their contents.
+The temporary spelling encodes its intended real name and a unique attempt
+token; `leftovers()` returns that real name only for an exact temporary-form
+match. Similar-looking ordinary names are not leftovers. No unasked cleanup
+runs during listing or opening.
 
 Creation is one state machine:
 
@@ -198,7 +237,8 @@ Creation is one state machine:
 4. Publish by a same-filesystem atomic no-replace rename. If another creator
    won, return `Creation::name_taken`; preserve the winner and clean only this
    attempt's staging entry.
-5. Make the namespace update durable, then return `Creation::created`.
+5. Make the namespace update durable using folder sync, or the post-name file
+   sync of FILES-28, then return `Creation::created`.
 
 Linux no-replace rename, macOS exclusive rename and Windows same-volume
 no-replace move are platform bindings to the same operation; do not emulate
@@ -207,12 +247,28 @@ link/unlink only if its transient extra name is accounted for and final
 success establishes the expected link count. The preferred rename route
 avoids exposing an extra hard link to catalog's written-file checks.
 
-Once step 4 succeeds the complete file is visible even if step 5 fails.
-Report a named `namespace_outcome_unknown` I/O result; do not remove a file
-that another process may already use, or report `name_taken` as if this
-attempt had never published. Catalog/shared then rescan identity under their
-own coordination. Cleanup errors preserve the original error, retain
-recognizable leftovers, and close all handles.
+If a step after publication fails, FILES-27 requires attempting cleanup of
+this attempt's real name. Retain its physical identity and cleanup ownership;
+never remove a competing creator's file. A losing creator removes only its
+own staging entry. Successful cleanup leaves no final name from this attempt,
+so ordinary retry can create it again.
+
+If cleanup removal or its namespace sync also fails, preserve both original
+and cleanup errors, each with operation, native code and subject. The proposed
+compound diagnostic also carries the attempted path and any observed remaining
+entry's path/physical identity when available, distinguishing that observation
+from merely knowing which file was originally created. A failed inspection or uncertain
+remove/sync must not become a claim that the entry is present or absent.
+Even an observed current absence need not prove durable namespace absence
+after a failed sync. No outcome reports success before durable naming.
+
+The final-named file can contain the fully prepared, synced bytes from step 3;
+failed name durability does not establish incomplete or corrupt contents.
+On retry, an existing entry is inspected and revalidated by its owning
+consumer. `create` retains no-replace behavior; neither retry nor cleanup
+overwrites a winner. Files supplies compound diagnostics without interpreting
+file formats or treating this as a model transaction's unknown commit outcome.
+The failure semantics are settled; exact diagnostic accessors remain proposed.
 
 `leftovers()` reports staging names, not proof that their creators have died
 or permission to delete them. A creator's RAII owner removes only its own
@@ -228,21 +284,56 @@ Windows opens must use compatible sharing/deletion flags. This is necessary
 for rebuilds while readers still hold old mappings. Identity must be checked
 on the open handle rather than inferred from a name subsequently reused.
 
+Filesystem protection must not defeat authorized removal or replacement.
+Windows [DeleteFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew)
+rejects a file carrying its read-only attribute. The removal adapter therefore
+uses an identity-bound handle operation or clears that attribute only as part
+of removing that file, preserving other attributes. It never exposes a public
+make-writable operation or permits rewriting a finished body. If removal then
+fails, attempt to restore the guard and preserve both failure diagnostics;
+do not claim deletion or protection success. Existing consumer maintenance
+exclusion and stale-reader lifetime rules still govern replacement.
+
+`Folders::make(path)` walks and creates missing ancestors, retaining which
+entries this call created. It syncs the relevant parent entries deepest first
+before success. Calling it for an existing folder also repairs durability of
+the folder's own entry and each otherwise-empty ancestor holding only the
+path down. A parent this call did not create and cannot open for sync is
+skipped; inability to sync a parent whose entry it created is an error.
+The memory binding records these namespace guarantees and can interrupt each
+creation/sync step, so retry verifies FILES-25 through FILES-26 rather than
+merely treating existence as success.
+
 ## 7. One lock primitive, with explicit fork handling
 
-`DiskLock` exclusively owns a separately opened lock-file handle. Taking it
-is always nonblocking and returns a live owner or raises `LockBusy`. Every
-attempt uses an independent open, so taking the same physical lock file a
-second time in the process is refused. Moves transfer ownership; copying,
+`DiskLock` owns a separately opened lock-file handle and a shared or exclusive
+hold. Its `name_type` is one value containing the folder and lock filename;
+construction from that value takes the lock exclusively by default, satisfying
+the named-exclusion contract of GEN-60. Taking it is always nonblocking and
+returns a live owner or raises `LockBusy` only for contention. Create the lock
+file if absent without changing an existing file's contents or length. Other
+open/create/lock failures retain their I/O error. Every attempt uses an
+independent open: exclusive holds exclude all others, while shared holds
+coexist within and across processes. Moves transfer ownership; copying,
 descriptor exposure and implicit duplication are prohibited. Closing another
 file handle cannot release the lock. Catalog chooses the lock filename; files
 never derives it from a journal or database path.
 
-The proposed POSIX binding uses `flock` with exclusive/nonblocking flags.
-The Windows binding uses `LockFileEx` with exclusive/fail-immediately flags
+The proposed POSIX binding uses `flock` with shared/exclusive and nonblocking flags.
+The Windows binding uses `LockFileEx` with the selected hold and fail-immediately flags
 on a fixed nonempty byte range of a dedicated file. There is one Gyldan
 primitive despite the different OS implementations. Do not introduce POSIX
 process-owned record locks or an auxiliary compatibility lock.
+
+The OS primitive arbitrates by physical file, so hard links, symbolic links
+and case aliases reach the same lock. Per-owner state transitions and memory
+backing lock counts are synchronized: two racing exclusive acquisitions have
+exactly one winner. `make_shared()` downgrades the holder's exclusive lock in
+place. Use an atomic platform conversion where available. If a platform's
+conversion exposes an interval and another owner wins, report an I/O error
+and treat the original hold as possibly lost; its owner gives it up. No
+in-place shared-to-exclusive conversion is exposed. Tests cover failure and
+the intervening-holder case rather than promising atomic downgrade everywhere.
 
 The ownership distinction is essential: [flock's documented semantics](https://www.man7.org/linux/man-pages/man2/flock.2.html)
 associate a lock with its open file description, including duplicated and
@@ -254,11 +345,14 @@ calling unlock, invalidate its C++ owner, and reset the child's registry.
 No child path may execute the normal explicit-unlock destructor against an
 inherited description. The parent retains its own description and lock.
 Child callbacks use preallocated registry storage and async-signal-safe
-operations; they do not allocate or log. Set close-on-exec on descriptors.
+operations; they do not allocate or log. Every file, folder, lock, mapping and
+section handle is noninheritable across program launch; POSIX descriptors use
+close-on-exec at creation. This includes resources acquired on failure paths.
 
 Windows handles are noninheritable; [LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)
 also documents that inherited handles do not give a child ownership of the
-locked range. Abrupt termination releases the owner's lock. Fork is exercised
+locked range. Abrupt termination releases the owner's lock, allowing the short
+OS delay in FILES-34. Fork is exercised
 inside a separately spawned POSIX helper: this tests FILES-32 without having
 the main GoogleTest process fork while it owns unrelated fixtures.
 
@@ -268,75 +362,82 @@ Files provides neither waiting, retry policy nor database-wide exclusion.
 
 ## 8. Address reservation and mappings
 
-`AddressReservation` owns an aligned address range with no file backing and
-initially no committed storage. It offers typed range commit/decommit for
-anonymous metadata pages and releases the entire reservation at destruction.
-The page-commit operation is necessary for MAP-19's sparse process address
-registry; a bare reserve function would not be a sufficient interface.
-It has no database or segment lookup logic.
+A mapping covers one complete, already-sized file and never changes length or
+address (FILES-40/41). Validate a whole multiple of the 64 KiB mapping
+unit before mapping; other lengths raise `BadMappingLength`. Reserve an
+alignment-sized envelope sufficient for the full file, map at the requested
+aligned start, and keep the trailing addresses through the next alignment
+boundary unavailable to other allocations for the mapping's entire lifetime.
+An optional upper address bound applies to the entire file mapping. Reject
+an unacceptable placement with `MappingOutOfRange` and release every mapping,
+section and reservation from that attempt.
 
-`Mapping` owns a reservation, mapped extents and a backing file resource.
-`reserved()` is immutable; `committed()` is the usable mapped prefix. Offsets,
-lengths and alignment are validated against platform granularity and the
-reservation. Existing mapped addresses never change. `grow(new_length)`
-extends backing storage and maps only the new suffix; `follow(new_length)`
-validates that another process has already extended the file and maps that
-suffix without modifying it. Advance `committed()` only after the new mapping
-is installed. Failure leaves the previously usable prefix and all its
-addresses intact; file length may have grown and is re-read on retry.
+No operation here grows or truncates a mapped file. A new segment is allocated
+at its full requested length before mapping, through FILES-43. The first
+build retains that length after sealing.
+The platform allocation
+policy reserves backing storage and guarantees unwritten bytes read as zero;
+only where preallocation is unsupported may it fall back to setting the file
+length. Lack of space on a supported preallocation route is an allocation
+error, not a reason to select that fallback. Allocation can wait behind a
+volume sync, so consumers prepare files ahead of their commit path.
 
-`grow_ahead` does allocation outside a consumer's commit. Distinguish reserved
-address length from actual file length; reserving addresses is not
-preallocating backing storage. On Windows, retain every existing view and its
-section lifetime reference. For growth, create a **new unnamed**
-`CreateFileMapping` section with `PAGE_READWRITE` and the larger requested
-maximum size; a larger writable section extends the backing file. Do not
-reuse a named section, which can return an existing object at its original
-size. Explicitly initialize new bytes before exposing the suffix: extension
-does not guarantee zeros. Map only that suffix from the new section into a
-split placeholder; leave all existing views untouched. The platform binding
-retains the new section alongside the old extent owners. Separate sections
-backed by the same local file have coherent mapped views under
-[CreateFileMapping's contract](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createfilemappinga).
+Do not implement full-length creation or mapping by sweeping the mapped body
+with reads, zero writes, explicit prefetch or prefaulting. Use the supported
+zero-readable backing allocation route and let actual accesses demand pages.
+Disk preallocation reserves storage; it is not a request to populate every
+mapped page in resident RAM. OS caching, read-ahead and pages already resident
+from another open mean exact residency is not an application guarantee.
+Tests instrument application touch ranges and explicit population requests;
+native residency observations supplement them without asserting an exact page
+count. Consumers separately own necessary headers and explicit integrity reads.
 
-A read-only follower first verifies the file is large enough, creates its own
-unnamed `PAGE_READONLY` section over the current file length, and maps the
-requested suffix without extending or initializing anything. The caller's
-publication protocol establishes when those bytes are ready to read. Neither
-path uses `SetEndOfFile` while views remain mapped; its
-[contract requires unmapping and closing the sections first](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setendoffile),
-which would violate stable-prefix addresses.
+Platform bindings may reserve and replace owned address regions or use a
+native aligned-map mechanism. Exact API spelling and supported OS versions
+are implementation choices to validate on all three targets. No grow/follow
+API or higher Windows version becomes required merely from a chosen mapping
+strategy. A mapping retains its backing handle and any platform section
+resource until destruction. Independently opened shared mappings of the same
+local file see one another's writes without a refresh call; consumers own
+publication ordering above raw byte coherence.
 
-Microsoft documents the exact-placeholder requirement for
-[MapViewOfFile3](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile3)
-and anonymous reservation/commit in
-[VirtualAlloc2](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc2).
-The proposed Windows baseline must provide these APIs; establish the supported
-OS baseline during implementation rather than add a racy reserve/unmap/remap
-fallback. POSIX reserves inaccessible anonymous pages and replaces only owned
-subranges with shared file mappings.
+Read-only access is selected when mapping. `make_read_only()` protects an
+existing writable mapping in place; the address and length stay unchanged and
+an illicit write faults. `make_durable(from, count)` validates its requested
+range and flushes the mapped bytes plus the file's length to the required
+sync boundary; it may flush additional bytes. The whole-file overload uses
+the same path. Concurrent sync calls are safe while other threads/processes
+read or write their own mappings. They do not imply an atomic application
+snapshot or replace the consumer's writer protocol. Failed sync is reported
+and invalidates durability trust; never truncate a live mapped file as repair.
 
-`protect_read_only(range)` changes access in place after sealing and keeps
-addresses stable. Read-only mappings expose const byte views; runtime OS
-protection catches an illicit write even after a cast. Mapping flush and
-protection errors carry distinct names. A file-level poison applies to a
-failed mapping sync too. Do not truncate a file that still backs a usable
-mapping as an improvised repair.
+A test-only durable observer receives each exact requested range after its
+device sync succeeds and before the call returns (FILES-71). Retain its
+explicit lifetime registration, serialize concurrent callbacks or document
+an owned thread-safe observer adapter, and preserve one notification per
+successful requested operation. Native tests use these notifications to
+maintain the guaranteed durable image under controlled concurrent writes.
+A failed sync emits no successful-range notification.
 
-The mapping layer supports FILES-40 through FILES-43 even though the first
-Gyldan mapped-segment design makes each segment whole at a fixed size under
-MAP-12. Segment allocation therefore uses fixed-size creation and a new file
-on rollover; files does not force segment growth into that design.
+`Reservation::reserve(size)` provides an anonymous, zero-filled region that
+is immediately readable and writable throughout, with physical memory used
+only for pages written (FILES-45). Sparse address tables therefore need no
+public commit/decommit operation. The platform adapter chooses a lazy backing
+mechanism; an inaccessible reservation requiring later per-page calls would
+not meet this contract. Reservation destruction releases the whole range.
 
-There is no fake memory-mapping implementation. Heap segments belong to
-generations; protocol tests substitute storage above the mapping boundary.
-Native mapping semantics are checked on real files and real processes.
+There is no memory binding for mapping itself. Heap segments belong to
+generations; real-file/process fixtures exercise native mapping, protection,
+alignment, range flush, whole flush and address-limit cleanup on every target.
 
 ## 9. Boot and entropy sources
 
 `BootIdentity` is an opaque value, distinct from `Uuid`; consumers only store
 and compare it. `SystemBoot::current()` must agree across processes and remain
-stable for one boot. Failure is named `boot_unavailable`, never a fresh random
+stable for one boot. Its stored representation is at most 64 bytes and
+round-trips exactly. `none()` is distinct from every real identity; an oversized
+representation is refused. Failure is an I/O error named `boot_unavailable`,
+never a fresh random
 value, current timestamp or rounded “now minus uptime.” The latter can differ
 between processes or change when clocks are adjusted.
 
@@ -369,8 +470,16 @@ Open handles outlive removal of names. File contents, namespace updates and
 lock state are separate so power-loss simulation can distinguish a durable
 file whose final name was never made durable from a visible name whose bytes
 were not flushed. `MemoryLock` is keyed by backing identity, not spelling,
-and refuses another owner. The model can expose aliases for FILES-14 and
+and models shared counts, an exclusive owner and downgrade outcomes under a
+thread-safe backing guard. The model can expose aliases for FILES-14 and
 FILES-24 tests without adding catalog policy.
+
+The FILES-18 memory setter records a filesystem guard on the backing identity
+and has an injectable I/O failure. It leaves bytes, durability guarantees and
+existing handle capabilities unchanged. Test controls inspect this metadata
+without adding a production status API; modeled removal handles the guard
+through the same authorized removal path. Mapping revocation is not simulated
+by this flag.
 
 For append-only use, `MemoryFile` tracks current bytes, successfully durable
 bytes/length, pending writes and fault settings. `bytes()` shows the current
@@ -378,6 +487,8 @@ image that may have reached storage; `durable_bytes()` gives the immutable
 durable prefix in this append-only case. A failed append writes exactly the
 bytes allowed by `fail_appends_beyond`, then raises without a reported count.
 A failed sync does not advance the durable guarantee and poisons the handle.
+A positional-write failure applies the configured byte cutoff only inside the
+validated range, preserves file length and reports no byte count.
 `heal()` removes scheduled failures but does not remove poison. Truncation and
 its sync are separately recorded effects.
 
@@ -393,7 +504,8 @@ the richer named `CrashState` interface drives end-slot, seal and folder tests.
 
 Fault schedules name the operation and ordinal, optionally a byte cutoff.
 They cover read, append, positional write, truncate, file/folder sync, create,
-publication, remove, lock, boot and entropy. An event log records attempts and
+publication, remove, lock acquisition/downgrade, file allocation, recursive
+folder creation, boot and entropy. An event log records attempts and
 successful effects, letting consumers count I/O without parsing messages or
 depending on wall time. Tests can replay the same operation sequence exactly.
 No randomness in the fault engine is implicit.
@@ -414,65 +526,94 @@ recovery suites and instantiate them over these supplied bindings.
 
 | Requirement | Design | Acceptance check |
 | --- | --- | --- |
-| FILES-1, FILES-2 | Sections 1–3 | Dependency/source audit: production OS calls stay here; no model or format imports. Test-harness interpretation is recorded. |
-| FILES-3, FILES-4 | Sections 2, 5, 7–9 | Build/run native suite on all three targets; parse every platform source for brace and conditional rules. |
-| FILES-5 | Sections 4, 6–7, 9–10 | Every non-mapping contract runs with memory binding and injectable refusal/failure. |
-| FILES-10 | Section 4 | Empty/end reads, offsets, short I/O, append ordering, successful sync and shrinking truncation. |
-| FILES-11 | Sections 4, 10 | Fail after each byte of a short append; caller sees only named failure and exact modeled effects. |
-| FILES-12 | Sections 5, 13 | Inspect selected syscall sequence and run supported filesystem crash/restart acceptance; no weaker fallback. |
-| FILES-13 | Sections 4, 10 | Failed sync, healed fault, refused append/sync, failed/successful cutback, failed/successful recovery sync. |
-| FILES-14 | Sections 3, 10 | Two names/open handles compare equal; an actual copy compares different. |
-| FILES-20 | Sections 6, 10 | Same folder suite over disk/memory; namespace crash cases distinguish visible and durable entries. |
-| FILES-21 | Section 6 | Interrupt after every creation step; no final name ever exposes an incomplete file. |
-| FILES-22 | Section 6 | Two spawned creators race; exactly one wins and the winner's bytes remain intact. |
-| FILES-23 | Section 6 | Interrupted creates are recognized; cleanup requires creator quiescence; names cannot collide with final namespace. |
-| FILES-24 | Sections 3, 6 | Aliases increment link count; staging success leaves one final name; removal updates it. |
-| FILES-30, FILES-31 | Section 7 | Same-process and cross-process refusal; open/close unrelated handles and aliases while held. |
-| FILES-32 | Section 7 | Spawn a helper that acquires then forks: child cannot use inherited owner; parent stays locked; child exit does not unlock parent. |
-| FILES-33, FILES-34, FILES-35 | Section 7 | Immediate busy result, kill owner and reacquire, source audit for alternate lock APIs outside selected adapter. |
-| FILES-40, FILES-41 | Section 8 | Reserve beyond current length, grow across several extents, compare old addresses/data before and after; on Windows retain old sections while creating larger unnamed sections, and fail section/view creation independently. |
-| FILES-42 | Section 8 | Native Windows writer/follower fixture: keep old views live in both processes, grow through multiple section sizes, then attach read-only suffixes and check their initialized contents, same-file coherency and unchanged prefix addresses. Repeat the generic fixture on POSIX. |
-| FILES-43 | Section 8 | Pre-grow outside commit fixture; growth failure keeps old usable range and is named. |
-| FILES-44 | Section 8 | Read-only initial mapping and in-place protection both cause illicit-write death in isolated helper. |
-| FILES-45 | Section 8 | Reserve anonymous range, commit disjoint pages, verify only committed pages usable and release cleanly. |
-| FILES-50 | Sections 9, 13 | Concurrent processes agree; injected reboot differs; native restart/hibernate behavior documented per platform. |
-| FILES-51 | Section 9 | v4/variant bits, injected entropy failure, no retained PRNG state; parent/child independently request entropy. |
-| FILES-60, FILES-61 | Section 10 | Exhaust short append/sync/truncate schedules; compare guaranteed and permitted crash images. |
-| FILES-62, FILES-63 | Section 10 | Names, identities, create races and locks match disk conformance outcomes. |
-| FILES-64 | Section 9 | Fixed boot/UUID sequences, controlled boot changes and injected source failure. |
+| FILES-1, FILES-2 | Sections 1–3 | Audit production OS boundary and no model/format imports; keep test-only OS helpers separate. |
+| FILES-3, FILES-4 | Sections 2, 5, 7–9 | Build/run on macOS, Linux and Windows; parse every platform source for brace and conditional rules. |
+| FILES-5 | Sections 4, 6–7, 9–10 | Every non-mapping interface has the same memory contract suite and demand failures. |
+| FILES-6 | Sections 7–8 | Race two exclusive takes: one winner; concurrent mapping flushes during mapped readers/writers remain safe. |
+| FILES-7 | Section 7 | Spawn a program while each resource kind is live; it inherits no file/lock/mapping handle and cannot prolong a lock. |
+| FILES-8, FILES-9 | Section 3 | Preserve operation, native error code and subject; permission/list/remove failures are I/O, missing and contention are distinct. |
+| FILES-10, FILES-11 | Sections 4, 10 | Empty/end/short reads, appends and shrinking truncation; fail every partial append cutoff without exposing count. |
+| FILES-12, FILES-16 | Section 5 | Verify device-sync sequence, ordinary-sync fallback only for unsupported stronger operation, and propagation of actual sync failure. |
+| FILES-13 | Sections 4, 10 | Failed sync refuses append/write/sync; healing faults does not clear poison; failed cutback preserves it, successful cutback does not restore overwritten bytes. |
+| FILES-14 | Sections 3, 10 | Aliases and open handles compare physically equal; copying contents yields different physical identity. |
+| FILES-15 | Section 4 | Truncating above length is unchanged; ordinary unmapped-file cutback plus sync preserves retained bytes/identity and establishes smaller EOF. Exercise journal rollback boundaries and truncate/sync failures without a rollback-of-I/O claim. |
+| FILES-17 | Sections 4, 10 | Start/middle/end writes preserve all other bytes and length; bounds refusal is mutation-free; exhaust partial-write and sync/crash combinations. |
+| FILES-18 | Sections 4, 6, 10 | Disk/memory setter preserves bytes/length/identity; exercise aliases, future-write guard and existing-handle/mapping limitations. Inject permission failure after byte sync; validation stays unchanged. Remove/replace a protected file; restore guard after failed removal where possible and preserve compound failure diagnostics. |
+| FILES-20, FILES-21 | Section 6 | Disk/memory namespace suite; interrupt every creation step and never expose incomplete bytes under a final name. |
+| FILES-22 | Section 6 | Two spawned creators race: exactly one wins and losing cleanup preserves winner identity/bytes. |
+| FILES-23 | Section 6 | Exact temporary forms return intended real name; near matches are ordinary; no implicit deletion. |
+| FILES-24 | Sections 3, 6 | Alias/removal updates name count and successful staged creation leaves one final name. |
+| FILES-25, FILES-26 | Section 6 | Create nested folders, interrupt each sync, retry existing path, inspect deepest-first guarantees and required versus skippable inaccessible parents. |
+| FILES-27, FILES-28 | Sections 5–6 | Fail post-name sync: successful cleanup removes own name; failed cleanup preserves both causes and observed path/identity facts without false namespace certainty. Retry inspects existing entries and preserves winners; unsupported folder sync uses post-name file sync. |
+| FILES-29 | Sections 3, 6 | Missing opens use NotFound; existing creates are taken; neither is generic I/O failure. |
+| FILES-30, FILES-31 | Section 7 | Same/cross-process exclusive refusal and ownership survives unrelated opens/closes; lock belongs to its acquiring handle. |
+| FILES-32 | Section 7 | Fork helper: inherited owners hold nothing; child destruction cannot unlock/write for parent; parent remains functional. |
+| FILES-33, FILES-34, FILES-35 | Section 7 | Immediate named busy, eventual acquisition after killed owner, and one primitive for both hold modes. |
+| FILES-36, FILES-37 | Section 7 | Missing lock file created; taking/releasing leaves contents and length unchanged; noncontention failures preserve I/O detail. |
+| FILES-38 | Sections 7, 10 | Hard-link, symbolic-link and applicable case aliases arbitrate on one physical file, with memory second-name equivalent. |
+| FILES-39, FILES-72 | Section 7 | Same/cross-process shared holders coexist, exclude exclusive takes, and downgrade permits new sharers; test failed downgrade and possible loss of hold. |
+| FILES-73 | Section 7 | Instantiate generic named-exclusion code using only lock type/name value; default construction from name takes exclusively. |
+| FILES-40, FILES-41 | Section 8 | Whole-file aligned map, reserved trailing alignment gap, immutable addresses/length and no mapped-file resizing. |
+| FILES-42 | Section 8 | Concurrent processes observe shared writes without refresh; test independently opened mappings. |
+| FILES-43 | Section 8 | Preallocation failure occurs before mapping; unwritten bytes zero; unsupported-preallocation path uses full length and documents its later-space-fault limitation. |
+| FILES-44, FILES-48 | Section 8 | Read-only initial map and in-place conversion preserve address/length and fault on illicit write in a helper process. |
+| FILES-45 | Section 8 | Entire anonymous range immediately reads zero and permits sparse writes without any additional call; native mechanism demonstrates lazy backing. |
+| FILES-46, FILES-47 | Sections 5, 8 | Range and whole sync include file length and selected device barrier while other processes retain mappings. |
+| FILES-49 | Section 8 | 64 KiB multiples accepted; nonmultiples refused with BadMappingLength before any map escapes. |
+| FILES-50, FILES-52 | Section 9 | Processes agree within boot; reboot source changes; unavailable identity is I/O, never invented/empty. |
+| FILES-51 | Section 9 | UUID version/variant, entropy failure, no inherited PRNG sequence and independent parent/child requests. |
+| FILES-53 | Section 9 | Parent token unchanged after fork, child differs, grandchild differs again; controlled source on systems without fork. |
+| FILES-54 | Section 9 | Exact identity byte round trip, 64-byte maximum, oversized refusal and none distinct from every real identity. |
+| FILES-60, FILES-61 | Section 10 | Exhaust append/write/sync failures; inspect guaranteed regions and old/new permitted crash images, including overwrite of durable bytes. |
+| FILES-62, FILES-63 | Section 10 | Memory namespace/lock outcomes match disk suite including same-process shared and exclusive holds/downgrade. |
+| FILES-64 | Section 9 | Fixed UUID/boot/process values, controlled fork/reboot and boot failure. |
+| FILES-65 | Sections 6, 10 | Inject naming and namespace-sync failures and inspect guaranteed/permitted entries at each stage. |
+| FILES-66 | Sections 7–10 | Inject allocation, lock acquisition and downgrade I/O failures with unchanged required ownership/cleanup invariants. |
+| FILES-67 | Sections 6, 10 | Memory recursive-folder creation/retry reproduces guaranteed entries and each configured failure. |
+| FILES-68 | Sections 3, 7, 10 | Memory second name preserves identity, increments count and reaches the same lock. |
+| FILES-70 | Section 8 | Refused placement at/past bound leaves no map/section/reservation; accepted complete map lies below bound. |
+| FILES-71 | Section 8 | Each successful requested range reaches observer before return; durable-image fixture matches reported ranges under controlled writes. |
 
-Also test every proposed capability used by consumers: partial positional
-writes and poisoned handles, mapping device flush order, sparse reservation
-commit, namespace-publication outcome unknown, descriptor cleanup after every
-failed create step, and registry reset across fork. Fault tests assert named
-reasons and observable state, not wording or a copy of the implementation.
+Journal owns tests proving its two end-record slots protect acknowledged
+commits through two syncs; files supplies bounded-write fault/counter evidence
+without knowing journal framing. Catalog/mapped retain header readers, CRC-32C,
+ancestry and directory inventory algorithms. Fault tests here assert named
+errors and observable effects, not message wording or those consumers' formats.
 
 ## 13. Implementation sequence and completion gates
 
-1. Agree the semantic `File`, `MutableFile`, `Folder`, `DiskLock`, mapping and
-   reservation capabilities with journal/catalog/mapped. Keep ordinary file
-   readers independent of mutation extensions. Finalize named errors and
+1. Agree the exact `File`, `Folder`, `DiskLock`, mapping and reservation
+   signatures with journal/catalog/mapped, including the bounded write
+   required by FILES-17. Finalize named errors and
    lifetime contracts before consumers bake in signatures.
 2. Implement pure types, the file-health state machine, memory world and
    contract tests. Demonstrate precise failed-sync and staged-create crash
    behavior without a filesystem.
 3. Implement the smallest native feasibility fixtures on macOS, Linux and
-   Windows: no-replace publication plus namespace durability, exclusive lock
-   identity and fork cleanup where applicable, stable reserved mapping growth,
-   and boot identity. In particular, establish a supported Windows boot source
-   and namespace flush mechanism. Documentation inspection supports some
+   Windows: no-replace publication with FILES-27 cleanup/compound errors and FILES-28 sync,
+   shared/exclusive lock identity and downgrade, fork cleanup where applicable,
+   fixed aligned mapping and lazy writable reservation, and boot/process
+   identities. Establish a supported Windows boot source and verify the
+   existing allowed sync route before proposing any dependency change. Documentation inspection supports some
    primitives but does not prove the composed durability protocol. Do not
    replace failed chosen mechanisms with weaker user requirements.
 4. Implement disk policies and reuse the same protocol tests. Complete RAII
    failure paths before connecting consumers. Validate positional-write and
    mapped-flush semantics with the journal/mapped owners.
+   Add the same-open-file permission setter, its memory failure control and
+   protected-file removal checks; mapped owns seal ordering and validation.
+   Inject creation failure followed by remove/sync failure; verify compound
+   diagnostics, fully prepared surviving entries and retry without overwrite.
+   Keep generic file truncation and journal cutback tests in the first build.
 5. Run real process/death tests, then consumer suites on the memory bindings
    and selected disk cases. Run source checks over all platform trees.
 
 Completion means every coverage row passes, no descriptor/mapping survives an
 exception unintentionally, and consumers can test their logic without disk.
-A known unsupported filesystem/device fails explicitly; the required macOS,
-Linux and Windows reference configurations must each work. No platform result
+The required macOS, Linux and Windows local-filesystem configurations must
+each work, including the specified fallback routes of FILES-16, FILES-28 and
+FILES-43. Network filesystems and unverified locking/mapping filesystems remain
+outside the guarantee. No platform result
 is claimed by this design pass. Windows boot and namespace durability remain
 implementation verification gates, not demonstrated project impossibilities
 or authorization to change infrastructure.
@@ -481,14 +622,24 @@ or authorization to change infrastructure.
 
 | Item | Evidence, impact and disposition |
 | --- | --- |
-| Bounded overwrite capability | JRN-51 and MAP-21 need updates inside existing files; the proposed append-only File interface cannot express them. MutableFile is a necessary provider contract proposal, to be validated with those consumers. |
-| Mapped flush/protection and anonymous commit | MAP-19, MAP-21 and MAP-25 require these operations beyond the short requirements example. They stay OS mechanisms here; formats and registry policy remain in mapped. |
-| Windows boot/namespace protocol | Primary documentation checked here does not establish the entire required combination; no native Windows test was run. First native milestone must resolve it. This is a verification gap, not a confirmed inability to meet FILES-4. |
-| OS-exclusive wording and test harness | FILES-1 conflicts literally with TEST-20–40 and testing's base-only dependency. Section 1 records the production/test distinction; requirements remain unchanged. |
-| Same-boot volume loss | Boot identity cannot detect it. Device/volume health policy above the files layer may need future work; it is not silently folded into the boot contract. |
+| Bounded overwrite capability | FILES-17 requires bounded writes on File for the two journal end-record slots of JRN-54. The capability is settled; exact API spelling is proposed. JRN-31 and JRN-55 specify ordering and recovery protection. |
+| Mapping and anonymous reservation | FILES-40–49 define fixed whole-file mappings and immediately usable lazy zero-filled reservations. MAP-19's registry consumes these primitives; it does not justify growable maps or a mandatory public page-commit API. |
+| Windows boot/sync integration | This design does not establish native behavior. The first native milestone checks a supported boot source and FILES-28's post-name sync route. This verification gap does not demonstrate a blocked requirement or authorize broader changes. |
+| OS boundary and test harness | FILES-1 explicitly permits TEST-41's test-only process/filesystem helpers. No dependency conflict or requirement change remains. |
+| Same-boot volume loss | A stable boot identity cannot detect volume loss within that boot. Higher-level health handling may need separate review; this limitation does not block FILES-50/52 and authorizes no change here. |
+| Creation and cleanup both fail | FILES-27 defines compound errors and evidence-based namespace reporting. The contract ambiguity is resolved: implement fault fixtures for original failure plus failed removal/sync, known versus unknown remaining entries, and safe retry. No requirement blocker remains; exact diagnostic accessors are an implementation handshake. |
 | Filesystem/device matrix | Exact supported reference filesystems and minimum OS versions require implementation evidence. Recording that evidence is in scope for this component; dropping any of the three OS targets is not. |
 
+Sealed-segment tail truncation is deferred in full, including for any future
+automatically oversized segments; that allocation feature is also deferred
+by the segment providers. No first-build permission adjustment,
+quiescence mechanism, tail-trim tests or maintenance work is required for it.
+The normal `File::truncate`/`sync` contract remains required for ordinary
+unmapped files and journal recovery; fixed mapping lengths and the required
+post-seal filesystem read-only guard are unchanged. Deferred storage policy
+adds no current file API or reader-lock requirement.
+
 No new reclamation policy, journal format, database lock ordering, persistent
-file naming scheme or model API is introduced here. Existing requirements
-defer no files capability; platform feasibility and consumer handshakes above
-must be closed before declaring this repository implemented.
+file naming scheme or model API is introduced here. All listed file primitives,
+platform feasibility and consumer handshakes above remain required before
+this repository is declared implemented.

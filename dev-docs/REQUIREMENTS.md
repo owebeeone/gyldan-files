@@ -57,8 +57,9 @@ and a power loss can be simulated exactly.
 ### Files
 
 - **FILES-10.** A file offers: its length; reading bytes at an offset;
-  appending bytes at the end; making everything appended so far durable; and
-  cutting the file back to a length.
+  appending bytes at the end; writing bytes at an offset within its length;
+  making everything written so far durable; and cutting the file back to a
+  length.
 - **FILES-11.** An append that fails may have written some of its bytes. The
   caller is told that it failed and nothing about how far it got.
 - **FILES-12.** Making a file durable means the bytes survive a power loss.
@@ -66,8 +67,9 @@ and a power loss can be simulated exactly.
   operating system's cache.
 - **FILES-13.** After a sync has failed, a later sync that succeeds proves
   nothing about the bytes the failed one covered. The file object records the
-  failure and refuses further appends and syncs until the caller has cut the
-  file back.
+  failure and refuses further appends, writes at an offset and syncs until
+  the caller has cut the file back. Cutting back does not undo an overwrite
+  of bytes that remain in the file.
 - **FILES-14.** A file can be identified physically, so that two paths to one
   file are known to be the same file and a copy is known to be another.
 - **FILES-15.** Cutting a file to a length greater than its own leaves the
@@ -75,6 +77,29 @@ and a power loss can be simulated exactly.
 - **FILES-16.** Where a file system does not offer the call that reaches the
   device, the system's ordinary sync is used instead, and the sync does not
   fail for that reason.
+- **FILES-17.** Writing bytes at an offset changes only the requested range
+  and never changes the file's length. A range outside the file is refused
+  before any byte is written. The write need not be atomic; if it fails,
+  some of its bytes may have been written, and the caller is told only that
+  it failed. The file's sync makes these writes durable together with its
+  appends (FILES-12).
+- **FILES-18.** An already-open file can be marked read-only in the
+  filesystem through that same file object, without changing its bytes,
+  length or physical identity. On POSIX this removes the write permission
+  bits; on Windows it sets the file's read-only attribute. This is an extra
+  guard against accidental writes under the filesystem's rules, not a new
+  security or ACL guarantee. It does not promise to revoke access already
+  held by file handles or mappings, and is separate from mapping protection
+  (FILES-48).
+  Success is never evidence that contents, a checksum or a seal are valid
+  or durable; it permits no validation bypass. Failure reports an I/O error
+  naming this operation and does not undo previously durable bytes. The
+  in-memory implementation supports the same metadata operation and an
+  injected failure. Authorized removal of a protected file remains supported;
+  a platform may clear the guard solely as part of removing that same file.
+  If removal fails, restoration is attempted and any restoration failure is
+  reported too. This permits no body/header rewrite or general make-writable
+  operation.
 
 ### Folders and creating files
 
@@ -103,8 +128,19 @@ and a power loss can be simulated exactly.
   call did not make and which cannot be opened to sync is passed over; a
   parent whose entry this call made must sync, or the call fails.
 - **FILES-27.** A creation reports success only once the new name is durable.
-  If it fails after the name was given, the name is removed again, so a
-  failed creation leaves no file under the real name and can be tried again.
+  If it fails after the name was given, cleanup attempts to remove that
+  attempt's name. When cleanup succeeds, no file remains under that name and
+  creation can be tried again. If cleanup also fails, report both the original
+  failure and the cleanup failure, with the attempted path and any known
+  remaining entry's path and physical identity when available. Report only
+  observed facts:
+  removal or namespace-sync failure may leave the namespace outcome unknown,
+  so neither absence nor a remaining entry is asserted without evidence.
+  The named file may already be fully prepared even when name durability is
+  uncertain; it is not automatically incomplete or corrupt. A retry inspects
+  and revalidates an existing entry rather than overwriting it or a competing
+  creator's file. File-creation uncertainty is separate from a database
+  transaction's commit outcome. Compound diagnostic spelling is proposed.
 - **FILES-28.** On a system that cannot make a folder durable by itself,
   making a folder's entries durable does nothing, and a new name is made
   durable by making the file durable after it has its real name.
@@ -164,7 +200,11 @@ and a power loss can be simulated exactly.
   file's full length, is shared with every other mapping of the file, and
   starts at an address aligned to an alignment the caller gives. The
   addresses from the end of the mapping up to the next multiple of that
-  alignment are kept free for as long as the mapping lives.
+  alignment are kept free for as long as the mapping lives. Establishing the
+  mapping does not scan, clear, prefetch or prefault the entire file body.
+  Application access leaves unused body pages untouched; the operating system
+  manages residency and read-ahead. File storage allocation (FILES-43) is
+  separate from requiring all mapped pages to be resident in memory.
 - **FILES-41.** A mapping never moves and never changes length. Nothing here
   lengthens or shortens a file that is mapped.
 - **FILES-42.** A process that has a file mapped sees what any other process
@@ -227,9 +267,11 @@ and a power loss can be simulated exactly.
 
 - **FILES-60.** A file in memory keeps count of which bytes have been made
   durable. A test can ask for the bytes a power loss is sure to keep, and for
-  the bytes it might keep.
+  the bytes it might keep, including old and new bytes from writes at an
+  offset.
 - **FILES-61.** A file in memory can be told to fail appends past a given
-  length, after writing the bytes that fit, and to fail syncs.
+  length, after writing the bytes that fit, to fail a write at an offset
+  after writing a chosen number of its bytes, and to fail syncs.
 - **FILES-62.** A folder in memory holds files in memory, with the same rules
   for creating and naming as a folder on disk.
 - **FILES-63.** A lock in memory is a lock on a file of a folder in memory.
@@ -270,7 +312,9 @@ concept File = requires(F& file, const F& reader, base::ByteView bytes, base::By
     { reader.length() } -> std::same_as<base::ByteCount>;
     { reader.read(at, count) } -> std::same_as<base::Bytes>;     // fewer at the end of the file
     file.append(bytes);                                          // throws IoError
+    file.write_at(at, bytes);                                    // FILES-17: within current length; throws IoError
     file.sync();                                                 // throws IoError
+    file.make_read_only();                                       // FILES-18: filesystem guard, not mapping protection
     file.truncate(count);                                        // FILES-15: never lengthens
     file.allocate(count);                                        // FILES-43: to this length, storage allocated; throws IoError
 };
@@ -280,8 +324,10 @@ class MemoryFile {              // meets File; copies share one content
 public:
     static MemoryFile holding(base::Bytes bytes);
     void fail_appends_beyond(base::ByteCount length);
+    void fail_writes_after(base::ByteCount count);                // FILES-61: bytes of each write_at before failure
     void fail_syncs();
     void fail_allocations();                  // FILES-66
+    void fail_make_read_only();              // FILES-18: injected IoError
     void heal();
     const base::Bytes& bytes() const;         // what a power loss might keep
     base::Bytes durable_bytes() const;        // what a power loss is sure to keep
@@ -419,7 +465,7 @@ public:
 // ---- errors
 enum class IoFault {
     open, read, append, sync, truncate, allocate, create, name, list, remove, make_folder,
-    map, protect, lock, share_lock, boot,
+    map, protect, make_file_read_only, lock, share_lock, boot,
 };
 class IoError  : public std::runtime_error {
 public:
@@ -441,7 +487,11 @@ A test supplies its own `BootSource` and `ProcessSource` for FILES-64.
   in memory.
 - Creation: a file interrupted before it has its real name is not found; two
   creators at once, one wins; a creation that fails after the name was given
-  leaves no file under that name and succeeds when tried again.
+  leaves no file under that name when cleanup succeeds and can be tried again.
+  Also fail cleanup removal and namespace sync: both failures and known
+  identity/path facts are retained, unknown namespace state is explicit,
+  fully prepared bytes are not labelled corrupt, and retry inspects and
+  revalidates existing entries while preserving no-replace creation.
 - Leftovers: each is listed with the real name it was made for; names that
   only resemble the temporary form are not listed.
 - A file made at a length: it reads as zero; on a full disk the call fails
@@ -488,8 +538,18 @@ A test supplies its own `BootSource` and `ProcessSource` for FILES-64.
 - The value of FILES-53: unchanged in the parent after a fork, different in
   the child and different again in a child of the child.
 - FILES-13: after a failed sync the file refuses until cut back.
-- The memory file's two views of its bytes, after appends, syncs and failures
-  in every order.
+- Writing at the start, middle and end of an existing file changes only the
+  requested range and preserves the length. An out-of-bounds range changes
+  nothing. Failure after each possible partial write, then sync or power
+  loss, is tested in memory (FILES-17, FILES-60, FILES-61).
+- The memory file's two views of its bytes, after appends, writes at an
+  offset, syncs and failures in every order.
+- FILES-18 on disk and in memory: marking the already-open file changes no
+  bytes, length or physical identity; aliases still name that same file.
+  Exercise the platform's permission guard, retained descriptors/mappings,
+  injected failure after a successful sync, and authorized removal/replacement
+  of a protected file. Permission state never changes validation or durability
+  decisions. Test mapping protection separately.
 - The memory folder's two views of its entries, after creations, removals,
   syncs and failures in every order.
 
@@ -517,21 +577,24 @@ Choices that need no further decision.
   one for each database, for its opens (CAT-61 and CAT-67 there).
 - **Mapping has no implementation in memory.** The heap segments of
   gyldan-generations serve that purpose.
+- **Existing file bytes are changed by bounded writes at an offset.**
+  FILES-17 supplies the operation for the two journal end-record slots of
+  JRN-54. The file's sync covers both appends and overwrites; the memory
+  implementation models their durability and partial failures. Replacing a
+  small file is not required for this purpose.
+- **Filesystem read-only is an additional guard.** FILES-18 changes permission
+  metadata after the owning component has completed its durability protocol.
+  It is not a checksum receipt, a durable-seal marker or mapping protection.
+
+## Deferred
+
+Sealed-segment tail truncation is outside the first build, including for
+automatically oversized segments if that separate deferred provider feature
+is added. This defers no generic file primitive:
+`File::truncate` and `File::sync` remain required for ordinary unmapped files
+and journal cutback, and the FILES-18 read-only guard remains required.
 
 ## Open decisions
 
-1. **Which operation rewrites a small record that is already in a file.** A
-   file here is appended to, cut back and made durable; nothing changes bytes
-   that are already in it, and nothing puts one file in another's place. The
-   record that says where a journal ends (JRN-51 of gyldan-journal) needs
-   one of the two, and which is open decision 1 there. The options:
-   - **Writing bytes at an offset of a file,** within its length, made
-     durable by the file's sync.
-   - **Replacing a small file in one step:** a new file takes a name that is
-     in use, so that whoever opens the name finds the old file or the new
-     one, whole. This would stand apart from creating a file, which never
-     replaces one (FILES-22).
-
-   Whichever is chosen, its implementation in memory keeps count of what of
-   it a power loss is sure to keep, as FILES-60 and FILES-65 do, and can be
-   told to fail. It is settled with that decision of gyldan-journal.
+None in this repository. The ordering and trust rules for journal end-record
+writes belong to gyldan-journal (JRN-31, JRN-54, JRN-55).
