@@ -5,12 +5,12 @@
 ## Result and scope
 
 The functional validation matrix passes on eleven environments in Debug and
-Release. Each build passes 38 CTest checks, including native file operations,
+Release. Each build passes 47 CTest checks, including native file operations,
 shared memory/disk protocols, source rules, and source and installed-package
 consumers. Public headers compile independently and native code and tests build
 with warnings treated as errors.
 
-Clang AddressSanitizer and UndefinedBehaviorSanitizer also pass all 38 checks
+Clang AddressSanitizer and UndefinedBehaviorSanitizer also pass all 47 checks
 on Linux ext4. These results establish the functional coverage below; they do
 not constitute complete acceptance of every durability requirement.
 
@@ -30,6 +30,11 @@ not constitute complete acceptance of every durability requirement.
 | WSL Linux 6.18.33.2 | x86-64 | GCC 14.3.0 | ext4 | Pass | Pass |
 | WSL Linux 6.18.33.2 | x86-64 | Clang 18.1.8 | ext4 | Pass | Pass |
 
+All 47 checks execute without skips in every listed build. The native link
+fixture succeeds on both tested Windows versions as well as Linux and macOS.
+Opens follow ordinary filesystem resolution; no link policy or containment
+restriction is applied.
+
 Filesystem coverage refers to the volume containing actual test files.
 Filesystem-specific profiles select both build and test storage; the native
 process suite independently verifies ReFS, ext4, XFS and Btrfs expectations.
@@ -40,6 +45,8 @@ The Rosetta result is execution on Apple Silicon, not separate Intel hardware.
 | Area | Checks |
 | --- | --- |
 | File operations | Bounded reads and overwrites, append, strict shrinking, zero-readable allocation, physical identity, name counts and filesystem read-only guards. |
+| Temporary inspection | Public read-only temporary opens, metadata identity queries, refusal of all mutation, disappearing entries, retained open identity, genuine temporary aliases and unrelated attempts sharing an intended name. |
+| Filename resolution | Normal symbolic-link resolution for ordinary and temporary names, including targets outside the folder; removal deletes the named entry and leaves its target intact; dangling names report NotFound on open. |
 | Sync health | Failed sync remains latched after fault controls are healed; equal/larger truncate does not clear poison; copies share open health and separate opens have independent health. |
 | Creation and cleanup | Prepared publication without replacement, competing creators, winner preservation, preparation and post-publication failures, compound cleanup diagnostics and recognizable leftovers. |
 | Memory bindings | Namespace and directory durability inspection, repair, aliases, operation-specific faults, partial writes, owned crash images and invalid crash-choice rejection. |
@@ -96,3 +103,27 @@ Primary platform references: [MoveFileEx](https://learn.microsoft.com/en-us/wind
 [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers),
 [MapViewOfFile3](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile3),
 and [NtQuerySystemInformation compatibility notice](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation).
+
+## Catalog integration follow-up
+
+Catalog testing exposed a Files staging-name expansion bug. The fix is part
+of the catalog work authorized on 17 November:
+
+- New temporary names preserve the native final basename rather than
+  hexadecimal-encoding every native code unit. The 48-character fixed
+  version-two prefix/token overhead makes catalog's maximum 157-character
+  basename a 205-character staging component. The older version-one form
+  remains recognized for interrupted creations. Native component limits still
+  apply to the combined staging name.
+- Windows folder handles retain extended-length absolute API paths, including
+  the UNC spelling, so a valid component does not fail merely because its full
+  path exceeds the legacy Win32 limit. This is solely Windows backend code.
+- Windows publication recognizes an already existing destination before
+  MoveFileEx, including a hard link of the candidate. MoveFileEx still omits
+  REPLACE_EXISTING, preserving the atomic no-replace guard if another distinct
+  file wins after that observation.
+
+New Files fixtures cover literal/native Unicode round trips, legacy decoding,
+near-match rejection, native/memory long-name publication and leftover identity.
+The shared source and platform checks still prohibit preprocessor conditionals.
+Post-fix Debug and Release both pass all 47 checks in each of the eleven listed environments. WSL Clang ASan/UBSan passes all 47 checks too. No test is skipped. Private GCI evidence: `20261117-101508-ypox19k5` (matrix) and `20261117-101719-ci20j2ef` (sanitizers), both using source `fddf803ef574`.

@@ -136,10 +136,8 @@ Consumers may ignore a successful report when either required route suffices.
 
 ```cpp
 enum class FileAccess { read_only, read_write };
-enum class LinkPolicy { no_follow, follow };
 struct OpenOptions {
     FileAccess access = FileAccess::read_write;
-    LinkPolicy links = LinkPolicy::no_follow;
 };
 
 // DiskFile and MemoryFile expose these signatures:
@@ -203,6 +201,8 @@ using file = /* corresponding file binding */;
 using lock = /* corresponding lock binding */;
 std::vector<FileName> entries() const;
 file open(const FileName&, OpenOptions = {});
+file open(const TemporaryName&);                    // read-only inspection
+PhysicalFile physical(const TemporaryName&) const; // metadata query
 template<class Prepare> requires std::same_as<std::invoke_result_t<Prepare&, file&>, void>
 Creation create(const FileName&, Prepare&&);
 Removal remove(const FileName&);
@@ -225,11 +225,29 @@ relative to that opened directory. DiskFolders is default-constructible and
 uses native paths. MemoryFolders is default-constructible and owns a separate
 test filesystem domain. Folder aliases/copies remain in that domain.
 
+Opens use ordinary filesystem filename resolution, including symbolic links.
+There is no link-policy option or containment check on the resolved target.
+Physical identity refers to the opened object. Removing a name removes the
+named entry under ordinary filesystem semantics.
+
+Opening a TemporaryName always requests FileAccess::read_only; it accepts no
+write-access option. The returned File provides bounded reads, physical identity
+and name count from the same open object. All mutating File operations, including
+make_read_only, reject a read-only handle. physical(TemporaryName) supplies
+metadata without reading file contents. Either operation reports NotFound if the
+name has disappeared, and propagates native I/O errors. Neither removes a name.
+
 entries returns real names; leftovers returns only exact staging forms,
 including the decoded intended final name. TemporaryName cannot be constructed
 as a final FileName. The private, lossless staging spelling contains an attempt
-token and intended native name; its recognizer has exact positive/negative
-fixtures. No automatic cleanup or creator-death inference occurs. Enumeration
+token and intended native name. New attempts use a version-two spelling with
+the unchanged native target component after a fixed 32-hex-digit attempt token;
+there is no per-code-unit hexadecimal expansion. Its fixed overhead is 48
+native characters, so catalog's largest 157-character target stages in 205.
+The complete staging component remains subject to the filesystem's component
+limit. Version-one hexadecimal leftovers remain recognized and losslessly
+decoded. The recognizer has exact positive/negative and Unicode fixtures.
+No automatic cleanup or creator-death inference occurs. Enumeration
 order is unspecified; deterministic consumers sort using their own schema.
 
 create's protocol is fixed:
@@ -327,8 +345,8 @@ checks both constructors and these methods. Owners are move-only; release and
 destruction are idempotent. Name values retain the folder's binding and can be
 copied. Each take opens an independent native owner, creates the file if absent,
 and never changes its contents/length. Names/aliases are resolved by physical
-file, including symlinks for this operation; normal file-open no-follow policy
-does not weaken FILES-38. Access failures remain I/O errors.
+file, including symbolic-link targets through ordinary filesystem resolution.
+Access failures remain I/O errors.
 
 Taking always fails immediately on contention; there is no blocking lock,
 byte-range API, held(name) query, upgrade or legacy compatibility primitive.
@@ -508,6 +526,7 @@ base::Bytes durable_bytes() const;                  // append-prefix inspection 
 
 // MemoryFolder:
 void add_name(const FileName& existing, const FileName& second);
+void add_name(const TemporaryName& existing, const FileName& second);
 void fail_naming();
 void fail_syncs();
 void fail_locks();

@@ -215,17 +215,21 @@ the FILES-28 route on Windows with the supported local-filesystem configuration.
 ## 6. Folder and staged-creation protocol
 
 `Folder` supplies exact-name lookup, enumerated entries, open, staged create,
-remove and namespace sync. Catalog's opens use a no-follow policy for symbolic
-links/reparse points and resolve one component against the already opened
-folder, so a name cannot escape the folder through a link. Ordinary physical
-aliases are detected by identity/link count. Sorting is a caller decision; enumeration never
+remove and namespace sync. Opens use ordinary filesystem resolution, including
+symbolic-link targets; there is no link-rejection or target-containment policy.
+Physical identity and link count describe the opened object. Sorting is a caller
+decision; enumeration never
 defines database replay order. Catalog controls database naming and file
 headers. Files owns a reserved temporary-name namespace disjoint from names
 accepted for final publication. It exposes `is_staging_name` and `leftovers`
 so catalog can ignore staging entries without understanding their contents.
 The temporary spelling encodes its intended real name and a unique attempt
 token; `leftovers()` returns that real name only for an exact temporary-form
-match. Similar-looking ordinary names are not leftovers. No unasked cleanup
+match. New attempts preserve the native target verbatim after a version-two
+prefix and fixed-width attempt token (48 native characters of overhead).
+Unlike the earlier per-code-unit hex encoding, this keeps the largest catalog
+basename's staging component within ordinary filesystem limits. Version-one
+leftovers are still decoded. Similar-looking ordinary names are not leftovers. No unasked cleanup
 runs during listing or opening.
 
 Creation is one state machine:
@@ -852,3 +856,20 @@ Native barrier calls plus functional GCI tests do not establish hardware
 power-loss survival. Record these remaining gates rather than marking every
 coverage-table row complete. Native sources adapt the useful mechanisms listed
 in section 16; scratch trees were not copied into this project.
+
+
+## Temporary-file inspection
+
+Folder exposes physical(TemporaryName) for metadata-only alias checks and
+open(TemporaryName) for explicit read-only inspection. The latter accepts no
+access option; bounded reads, physical identity and name count use one retained
+open object. The read-only File refuses all mutation, including filesystem
+read-only metadata changes. Both operations follow ordinary filesystem naming
+semantics and report a missing entry through NotFound.
+
+Catalog inventory may query temporary identity to distinguish staging aliases;
+it reads no temporary contents and never turns a temporary name into published
+membership. Catalog's explicit leftover administration may read a bounded common
+header under its existing writer-exclusion and creator-quiescence contract.
+The memory test binding supports a temporary-to-published add_name control so
+consumer fixtures can model a real staging alias without private provider APIs.

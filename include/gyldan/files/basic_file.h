@@ -158,6 +158,9 @@ template <class Ops> class BasicFile {
     }
     void make_read_only() {
         auto &s = checked();
+        if (s.access != FileAccess::read_write) {
+            throw InvalidFileUse(FileUseFault::read_only);
+        }
         Ops::make_read_only(s.native);
     }
     PhysicalFile physical() const {

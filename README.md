@@ -3,6 +3,8 @@
 C++23 file, folder, lock, mapping and identity services. Generic protocols and
 memory bindings are header-only; CMake selects a compiled Linux, macOS or Windows
 adapter. Authored C++ contains no preprocessor conditionals.
+Opens follow ordinary filesystem filename resolution, including symbolic-link
+targets. There is no separate link policy or target-containment check.
 
 ```cmake
 find_package(gyldan-files CONFIG REQUIRED)
@@ -25,6 +27,11 @@ folder.create(name, [](auto& file) { file.append(base::view_of("hello")); });
 auto file = folder.open(name);
 auto bytes = file.read(base::ByteOffset::zero(), file.length());
 ```
+
+Recognized leftover names support `folder.physical(temporary)` for identity-only
+checks and `folder.open(temporary)` for explicit read-only inspection. The latter
+provides bounded reads, identity and name count from one opened object; mutation
+is refused. Removal remains a separate explicit operation.
 
 Mappings retain their backing open state, have fixed lengths in 64 KiB units,
 and support durable-range observers. `BasicMapping<Operations>` supplies the

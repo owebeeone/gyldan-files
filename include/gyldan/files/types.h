@@ -211,10 +211,8 @@ using NotFound = SubjectError<struct MissingTag>;
 using LockBusy = SubjectError<struct BusyTag>;
 
 enum class FileAccess { read_only, read_write };
-enum class LinkPolicy { no_follow, follow };
 struct OpenOptions {
     FileAccess access = FileAccess::read_write;
-    LinkPolicy links = LinkPolicy::no_follow;
 };
 enum class SyncRoute { device_barrier, ordinary_sync_fallback };
 struct SyncReport {

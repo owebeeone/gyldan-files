@@ -41,13 +41,15 @@ inline int unhex(NativeChar c) noexcept {
     return -1;
 }
 inline std::optional<std::filesystem::path> staging_target(const std::filesystem::path &path) {
-    const auto prefix = native_ascii(".gyldan-tmp-v1-");
     const auto &text = path.native();
+    const auto literal_prefix = native_ascii(".gyldan-tmp-v2-");
+    const bool literal = text.starts_with(literal_prefix);
+    const auto prefix = literal ? literal_prefix : native_ascii(".gyldan-tmp-v1-");
     const auto separator = prefix.size() + 32;
     constexpr auto digits = sizeof(NativeChar) * 2;
     if (!text.starts_with(prefix) || text.size() <= separator + 1 ||
         text[separator] != static_cast<NativeChar>('-') ||
-        (text.size() - separator - 1) % digits != 0) {
+        (!literal && (text.size() - separator - 1) % digits != 0)) {
         return {};
     }
     for (std::size_t i = prefix.size(); i < separator; ++i) {
@@ -56,16 +58,23 @@ inline std::optional<std::filesystem::path> staging_target(const std::filesystem
         }
     }
     NativeText target;
-    for (std::size_t i = separator + 1; i < text.size(); i += digits) {
-        std::uint32_t value = 0;
-        for (std::size_t j = 0; j < digits; ++j) {
-            const int digit = unhex(text[i + j]);
-            if (digit < 0) {
-                return {};
+    if (literal) {
+        // The attempt token has a fixed width. Everything after its separator
+        // is already a single native component, so escaping is unnecessary.
+        target = text.substr(separator + 1);
+    } else {
+        // Keep recognizing interrupted creations made by the earlier encoding.
+        for (std::size_t i = separator + 1; i < text.size(); i += digits) {
+            std::uint32_t value = 0;
+            for (std::size_t j = 0; j < digits; ++j) {
+                const int digit = unhex(text[i + j]);
+                if (digit < 0) {
+                    return {};
+                }
+                value = (value << 4) | static_cast<std::uint32_t>(digit);
             }
-            value = (value << 4) | static_cast<std::uint32_t>(digit);
+            target.push_back(static_cast<NativeChar>(value));
         }
-        target.push_back(static_cast<NativeChar>(value));
     }
     std::filesystem::path decoded(target);
     try {
@@ -130,19 +139,14 @@ struct NameAccess {
         return TemporaryName(std::move(path));
     }
     static TemporaryName create(const FileName &target, const base::Uuid &attempt) {
-        NativeText text = native_ascii(".gyldan-tmp-v1-");
+        NativeText text = native_ascii(".gyldan-tmp-v2-");
         constexpr char hex[] = "0123456789abcdef";
         for (const auto byte : attempt.bytes()) {
             text.push_back(static_cast<NativeChar>(hex[byte >> 4]));
             text.push_back(static_cast<NativeChar>(hex[byte & 15]));
         }
         text.push_back(static_cast<NativeChar>('-'));
-        for (const NativeChar c : target.native().native()) {
-            const auto value = static_cast<std::make_unsigned_t<NativeChar>>(c);
-            for (std::size_t shift = sizeof(NativeChar) * 8; shift != 0; shift -= 4) {
-                text.push_back(static_cast<NativeChar>(hex[(value >> (shift - 4)) & 15]));
-            }
-        }
+        text += target.native().native();
         return TemporaryName(std::filesystem::path(text));
     }
 };

@@ -17,8 +17,7 @@ template <class Ops> class BasicFolder {
     explicit BasicFolder(typename Ops::folder_handle native) : native_(std::move(native)) {}
     EntryObservation observe(const std::filesystem::path &name) const noexcept {
         try {
-            auto item =
-                Ops::open_file(native_, name, {FileAccess::read_only, LinkPolicy::no_follow});
+            auto item = Ops::open_file(native_, name, {FileAccess::read_only});
             return {EntryPresence::present, EntryDurability::unknown, Ops::physical(item)};
         } catch (const NotFound &) {
             return {EntryPresence::absent, EntryDurability::unknown, {}};
@@ -52,6 +51,13 @@ template <class Ops> class BasicFolder {
     file open(const FileName &name, OpenOptions options = {}) {
         return file(Ops::open_file(native_, name.native(), options),
                     Ops::subject(native_, name.native()), options.access);
+    }
+    file open(const TemporaryName &name) {
+        return file(Ops::open_file(native_, name.native(), {FileAccess::read_only}),
+                    Ops::subject(native_, name.native()), FileAccess::read_only);
+    }
+    PhysicalFile physical(const TemporaryName &name) const {
+        return Ops::physical(Ops::open_file(native_, name.native(), {FileAccess::read_only}));
     }
     template <class Prepare>
         requires std::same_as<std::invoke_result_t<Prepare &, file &>, void>
@@ -122,14 +128,17 @@ template <class Ops> class BasicFolder {
         return Ops::sync_folder(native_);
     }
     PhysicalFile physical(const FileName &name) const {
-        return Ops::physical(
-            Ops::open_file(native_, name.native(), {FileAccess::read_only, LinkPolicy::no_follow}));
+        return Ops::physical(Ops::open_file(native_, name.native(), {FileAccess::read_only}));
     }
     NameCount names_of(const FileName &name) const {
-        return Ops::names(
-            Ops::open_file(native_, name.native(), {FileAccess::read_only, LinkPolicy::no_follow}));
+        return Ops::names(Ops::open_file(native_, name.native(), {FileAccess::read_only}));
     }
     void add_name(const FileName &first, const FileName &second)
+        requires Ops::copyable
+    {
+        Ops::add_name(native_, first.native(), second.native());
+    }
+    void add_name(const TemporaryName &first, const FileName &second)
         requires Ops::copyable
     {
         Ops::add_name(native_, first.native(), second.native());

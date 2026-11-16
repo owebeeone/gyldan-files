@@ -300,15 +300,18 @@ concept FileLock = std::constructible_from<L, const typename L::name_type &> && 
     { lock.make_shared() } -> std::same_as<DowngradeReport>;
 };
 template <class D>
-concept Folder =
-    File<typename D::file> && FileLock<typename D::lock> && requires(D &folder, FileName name) {
-        { folder.open(name) } -> std::same_as<typename D::file>;
-        {
-            folder.create(name, [](typename D::file &) {})
-        } -> std::same_as<Creation>;
-        { folder.sync() } -> std::same_as<NamespaceSyncReport>;
-        { folder.entries() } -> std::same_as<std::vector<FileName>>;
-    };
+concept Folder = File<typename D::file> && FileLock<typename D::lock> &&
+                 requires(D &folder, const D &reader, FileName name, TemporaryName temporary) {
+                     { folder.open(name) } -> std::same_as<typename D::file>;
+                     { folder.open(temporary) } -> std::same_as<typename D::file>;
+                     { reader.physical(temporary) } -> std::same_as<PhysicalFile>;
+                     { reader.leftovers() } -> std::same_as<std::vector<Leftover>>;
+                     {
+                         folder.create(name, [](typename D::file &) {})
+                     } -> std::same_as<Creation>;
+                     { folder.sync() } -> std::same_as<NamespaceSyncReport>;
+                     { folder.entries() } -> std::same_as<std::vector<FileName>>;
+                 };
 template <class F>
 concept Folders = Folder<typename F::folder> && requires(F &folders, FolderPath path) {
     { folders.open(path) } -> std::same_as<typename F::folder>;

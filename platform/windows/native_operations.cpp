@@ -74,6 +74,21 @@ LARGE_INTEGER extent(std::uint64_t n) {
     return value;
 }
 constexpr DWORD shares = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+std::filesystem::path extended_path(const std::filesystem::path &path) {
+    std::error_code error;
+    auto absolute = std::filesystem::absolute(path, error);
+    if (error) {
+        throw IoError(IoFault::open_folder, error, IoSubject::folder(path));
+    }
+    auto text = absolute.lexically_normal().make_preferred().native();
+    if (text.starts_with(L"\\\\?\\") || text.starts_with(L"\\\\.\\")) {
+        return std::filesystem::path(text);
+    }
+    if (text.starts_with(L"\\\\")) {
+        return std::filesystem::path(L"\\\\?\\UNC\\" + text.substr(2));
+    }
+    return std::filesystem::path(L"\\\\?\\" + text);
+}
 } // namespace
 struct NativeFile : Handle {
     std::filesystem::path path;
@@ -101,9 +116,10 @@ std::filesystem::path NativeOperations::absolute(const environment &,
 NativeOperations::folder_handle NativeOperations::open_folder(const environment &,
                                                               const std::filesystem::path &path) {
     auto result = std::make_shared<NativeFolder>();
-    result->path = path;
-    result->value = ::CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, shares,
-                                  nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    result->path = extended_path(path);
+    result->value =
+        ::CreateFileW(result->path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, shares,
+                      nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (result->value == INVALID_HANDLE_VALUE) {
         const auto code = ::GetLastError();
         if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
@@ -160,15 +176,11 @@ std::shared_ptr<NativeFile> open_native(const std::shared_ptr<NativeFolder> &fol
                                         DWORD disposition, IoFault operation) {
     auto result = std::make_shared<NativeFile>();
     result->path = folder->path / name;
-    result->value = ::CreateFileW(
-        result->path.c_str(),
-        options.access == FileAccess::read_only
-            ? GENERIC_READ
-            : GENERIC_READ | GENERIC_WRITE | FILE_WRITE_ATTRIBUTES,
-        shares, nullptr, disposition,
-        FILE_ATTRIBUTE_NORMAL |
-            (options.links == LinkPolicy::no_follow ? FILE_FLAG_OPEN_REPARSE_POINT : 0),
-        nullptr);
+    result->value = ::CreateFileW(result->path.c_str(),
+                                  options.access == FileAccess::read_only
+                                      ? GENERIC_READ
+                                      : GENERIC_READ | GENERIC_WRITE | FILE_WRITE_ATTRIBUTES,
+                                  shares, nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (result->value == INVALID_HANDLE_VALUE) {
         const DWORD code = ::GetLastError();
         if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
@@ -176,14 +188,12 @@ std::shared_ptr<NativeFile> open_native(const std::shared_ptr<NativeFolder> &fol
         }
         fail(operation, result->path, code);
     }
-    FILE_ATTRIBUTE_TAG_INFO attributes{};
-    if (!::GetFileInformationByHandleEx(result->value, FileAttributeTagInfo, &attributes,
+    FILE_STANDARD_INFO attributes{};
+    if (!::GetFileInformationByHandleEx(result->value, FileStandardInfo, &attributes,
                                         sizeof(attributes))) {
         fail(operation, result->path);
     }
-    if ((attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
-        (options.links == LinkPolicy::no_follow &&
-         (attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)) {
+    if (attributes.Directory) {
         fail(operation, result->path, ERROR_CANT_ACCESS_FILE);
     }
     result->identity = shared_identity(identify(result->value, result->path));
@@ -202,6 +212,18 @@ NativeOperations::file_handle NativeOperations::create_file(const folder_handle 
 Creation NativeOperations::publish(const folder_handle &folder,
                                    const std::filesystem::path &temporary,
                                    const std::filesystem::path &final) {
+    // MoveFileEx treats an existing hard link of the source as a successful
+    // rename. An already present destination is still name_taken to callers.
+    // This is not the no-replace guarantee: MoveFileEx without REPLACE_EXISTING
+    // remains the atomic guard against a different file winning after this query.
+    const auto destination = folder->path / final;
+    if (::GetFileAttributesW(destination.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return Creation::name_taken;
+    }
+    const auto observed = ::GetLastError();
+    if (observed != ERROR_FILE_NOT_FOUND && observed != ERROR_PATH_NOT_FOUND) {
+        fail(IoFault::publish_name, destination, observed);
+    }
     if (::MoveFileExW((folder->path / temporary).c_str(), (folder->path / final).c_str(),
                       MOVEFILE_WRITE_THROUGH)) {
         return Creation::created;

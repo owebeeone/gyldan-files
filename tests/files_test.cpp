@@ -1,3 +1,5 @@
+#include "native_link_fixture.h"
+#include "native_link_fixture.h"
 #include <atomic>
 #include <barrier>
 #include <fstream>
@@ -16,12 +18,42 @@ static b::Bytes bytes(std::string_view text) {
 }
 struct MemoryWorld {
     using Folders = f::MemoryFolders;
+    static void make_temporary(Folders::folder &folder, const std::filesystem::path &,
+                               const f::FileName &target, std::string_view value) {
+        folder.fail_naming();
+        folder.faults().fail_always(f::IoFault::remove, std::make_error_code(std::errc::io_error));
+        try {
+            folder.create(target, [&](auto &file) { file.append(b::view_of(value)); });
+        } catch (const f::CreationFailed &) {
+            folder.heal();
+            return;
+        }
+        folder.heal();
+        throw std::runtime_error("expected interrupted creation");
+    }
+    static void add_alias(Folders::folder &folder, const std::filesystem::path &,
+                          const f::TemporaryName &temporary, const f::FileName &target) {
+        folder.add_name(temporary, target);
+    }
+
     static auto setup(Folders &folders, const std::filesystem::path &path) {
         return folders.make(f::FolderPath::from_native(path));
     }
 };
 struct DiskWorld {
     using Folders = f::DiskFolders;
+    static void make_temporary(Folders::folder &, const std::filesystem::path &root,
+                               const f::FileName &target, std::string_view value) {
+        const auto temporary = f::detail::NameAccess::create(target, f::SystemUuidSource{}.next());
+        std::ofstream stream(root / temporary.native(), std::ios::binary);
+        stream.exceptions(std::ios::failbit | std::ios::badbit);
+        stream.write(value.data(), static_cast<std::streamsize>(value.size()));
+    }
+    static void add_alias(Folders::folder &, const std::filesystem::path &root,
+                          const f::TemporaryName &temporary, const f::FileName &target) {
+        std::filesystem::create_hard_link(root / temporary.native(), root / target.native());
+    }
+
     static auto setup(Folders &folders, const std::filesystem::path &path) {
         std::filesystem::create_directories(path);
         return folders.open(f::FolderPath::from_native(path));
@@ -74,8 +106,7 @@ TYPED_TEST(FileContract, ReadOnlyOpenRefusesMutationsAndProtectedFileCanBeRemove
     auto file = this->create();
     const auto id = file.physical();
     file.make_read_only();
-    auto reader =
-        this->folder.open(name("data"), {f::FileAccess::read_only, f::LinkPolicy::no_follow});
+    auto reader = this->folder.open(name("data"), {f::FileAccess::read_only});
     EXPECT_EQ(reader.physical(), id);
     EXPECT_THROW(reader.append({}), f::InvalidFileUse);
     EXPECT_THROW(reader.write_at(Offset::zero(), {}), f::InvalidFileUse);
@@ -164,6 +195,50 @@ TYPED_TEST(FileContract, RacingExclusiveLockHasOneWinner) {
     second.join();
     EXPECT_EQ(successes, 1);
     EXPECT_EQ(busy, 1);
+}
+
+TYPED_TEST(FileContract, RecognizedTemporaryEntriesHaveReadOnlyInspection) {
+    TypeParam::make_temporary(this->folder, this->root, name("pending"), "header-and-body");
+    auto leftovers = this->folder.leftovers();
+    ASSERT_EQ(leftovers.size(), 1);
+    const auto &temporary = leftovers.front().temporary;
+    auto file = this->folder.open(temporary);
+    EXPECT_EQ(file.read(Offset::zero(), Count::bytes(6)), bytes("header"));
+    EXPECT_EQ(this->folder.physical(temporary), file.physical());
+    EXPECT_TRUE(file.names().is_one());
+    EXPECT_THROW(file.append({}), f::InvalidFileUse);
+    EXPECT_THROW(file.write_at(Offset::zero(), {}), f::InvalidFileUse);
+    EXPECT_THROW(file.sync(), f::InvalidFileUse);
+    EXPECT_THROW(file.truncate(Count::zero()), f::InvalidFileUse);
+    EXPECT_THROW(file.allocate(Count::bytes(32)), f::InvalidFileUse);
+    EXPECT_THROW(file.make_read_only(), f::InvalidFileUse);
+    EXPECT_EQ(file.read(Offset::zero(), Count::bytes(64)), bytes("header-and-body"));
+    EXPECT_THROW(f::FileName::from_native(temporary.native()), f::InvalidName);
+    EXPECT_THROW(this->folder.open(name("pending")), f::NotFound);
+    EXPECT_TRUE(this->folder.entries().empty());
+    EXPECT_EQ(this->folder.remove(temporary), f::Removal::removed);
+    EXPECT_THROW(this->folder.open(temporary), f::NotFound);
+    EXPECT_THROW(this->folder.physical(temporary), f::NotFound);
+    EXPECT_EQ(file.read(Offset::zero(), Count::bytes(6)), bytes("header"));
+}
+TYPED_TEST(FileContract, TemporaryIdentityDistinguishesAliasesFromUnrelatedAttempts) {
+    TypeParam::make_temporary(this->folder, this->root, name("published"), "owned");
+    auto initial = this->folder.leftovers();
+    ASSERT_EQ(initial.size(), 1);
+    const auto temporary = initial.front().temporary;
+    TypeParam::add_alias(this->folder, this->root, temporary, name("published"));
+    const auto real = this->folder.physical(name("published"));
+    EXPECT_EQ(this->folder.physical(temporary), real);
+    EXPECT_TRUE(this->folder.open(temporary).names().has_other_names());
+    TypeParam::make_temporary(this->folder, this->root, name("published"), "other");
+    auto all = this->folder.leftovers();
+    ASSERT_EQ(all.size(), 2);
+    const auto found = std::find_if(all.begin(), all.end(), [&](const auto &entry) {
+        return entry.temporary.native() != temporary.native();
+    });
+    ASSERT_NE(found, all.end());
+    EXPECT_EQ(found->made_for, name("published"));
+    EXPECT_NE(this->folder.physical(found->temporary), real);
 }
 TEST(Memory, SyncPoisonIsPerOpenAndOnlyStrictCutbackClearsIt) {
     auto file = f::MemoryFile::holding(bytes("abc"));
@@ -308,6 +383,51 @@ TEST(Names, ExactTemporaryRecognitionAndValidation) {
     EXPECT_THROW(f::FileName::from_native(temporary.native()), f::InvalidName);
     EXPECT_EQ(f::detail::staging_target(temporary.native()), std::filesystem::path("target"));
     EXPECT_NO_THROW(name(".gyldan-tmp-v1-not-actually-temporary"));
+}
+TEST(Names, LiteralStagingPreservesNativeNamesAndRecognizesLegacyLeftovers) {
+    const auto attempt = b::Uuid::parse("00112233-4455-6677-8899-aabbccddeeff");
+    for (const auto &target : {std::filesystem::path("a-b_% value"),
+                               std::filesystem::path(std::u8string(u8"na\u00efve-\u65e5\u672c\u8a9e")),
+                               std::filesystem::path(std::string(157, 'a'))}) {
+        const auto value = f::FileName::from_native(target);
+        const auto temporary = f::detail::NameAccess::create(value, attempt);
+        EXPECT_EQ(temporary.native().native().size(), target.native().size() + 48);
+        EXPECT_EQ(f::detail::staging_target(temporary.native()), target);
+        EXPECT_THROW(f::FileName::from_native(temporary.native()), f::InvalidName);
+
+        auto legacy = f::detail::native_ascii(".gyldan-tmp-v1-00112233445566778899aabbccddeeff-");
+        constexpr std::string_view hex = "0123456789abcdef";
+        for (auto ch : target.native()) {
+            const auto bits = static_cast<std::make_unsigned_t<f::detail::NativeChar>>(ch);
+            for (std::size_t shift = sizeof(ch) * 8; shift != 0; shift -= 4) {
+                legacy.push_back(
+                    static_cast<f::detail::NativeChar>(hex[(bits >> (shift - 4)) & 15]));
+            }
+        }
+        EXPECT_EQ(f::detail::staging_target(std::filesystem::path(legacy)), target);
+    }
+    for (const auto *invalid :
+         {".gyldan-tmp-v2-not-temporary", ".gyldan-tmp-v2-00112233445566778899aabbccddeefZ-target",
+          ".gyldan-tmp-v2-00112233445566778899aabbccddeeff-",
+          ".gyldan-tmp-v2-00112233445566778899aabbccddeeff-.",
+          ".gyldan-tmp-v2-00112233445566778899aabbccddeeff-..",
+          ".gyldan-tmp-v2-00112233445566778899aabbccddeeff-a/b"}) {
+        EXPECT_FALSE(f::detail::staging_target(std::filesystem::path(invalid)));
+    }
+}
+TYPED_TEST(FileContract, LongNativeTargetStagesWithoutEncodingExpansion) {
+    const auto target = f::FileName::from_native(std::string(157, 'a'));
+    const auto outcome = this->folder.create(target, [&](auto &file) {
+        file.append(b::view_of("long name"));
+        const auto temporary = this->folder.leftovers();
+        ASSERT_EQ(temporary.size(), 1U);
+        EXPECT_EQ(temporary.front().made_for, target);
+        EXPECT_EQ(temporary.front().temporary.native().native().size(), 205U);
+        EXPECT_EQ(this->folder.entries().size(), 0U);
+    });
+    EXPECT_EQ(outcome, f::Creation::created);
+    EXPECT_TRUE(this->folder.leftovers().empty());
+    EXPECT_EQ(this->folder.open(target).read(Offset::zero(), Count::bytes(9)), bytes("long name"));
 }
 TEST(Sources, RealAndFixedIdentityAndEntropy) {
     EXPECT_EQ(f::SystemBoot::current(), f::SystemBoot::current());
@@ -525,4 +645,70 @@ TEST(Memory, CrashChoicesRejectUnknownOutOfRangeAndContradictoryEffects) {
     f::CrashSelection unknown;
     unknown.choose_length(f::IoEventId::at(9999), f::Persistence::after);
     EXPECT_THROW(state.materialize(unknown), f::InvalidCrashChoice);
+}
+
+TEST_F(Native, OpensUseOrdinaryFilesystemLinkResolution) {
+    auto file = create("target-bytes");
+    const auto identity = file.physical();
+    const auto entries_before = folder.entries().size();
+    if (make_file_link(root / "data", root / "linked") == LinkFixture::permission_unavailable) {
+        GTEST_SKIP() << "Test account cannot create symbolic links";
+    }
+    auto linked = folder.open(name("linked"), {f::FileAccess::read_only});
+    EXPECT_EQ(linked.physical(), identity);
+    EXPECT_EQ(folder.physical(name("linked")), identity);
+    EXPECT_EQ(linked.read(Offset::zero(), Count::bytes(64)), bytes("target-bytes"));
+    const auto staging =
+        f::detail::NameAccess::create(name("pending"), f::SystemUuidSource{}.next());
+    ASSERT_EQ(make_file_link(root / "data", root / staging.native()), LinkFixture::created);
+    auto leftovers = folder.leftovers();
+    ASSERT_EQ(leftovers.size(), 1);
+    EXPECT_EQ(folder.physical(leftovers.front().temporary), identity);
+    EXPECT_EQ(folder.open(leftovers.front().temporary).read(Offset::zero(), Count::bytes(6)),
+              bytes("target"));
+    EXPECT_EQ(folder.remove(leftovers.front().temporary), f::Removal::removed);
+    EXPECT_EQ(folder.remove(name("linked")), f::Removal::removed);
+    EXPECT_EQ(folder.open(name("data")).physical(), identity);
+    EXPECT_EQ(folder.entries().size(), entries_before);
+    ASSERT_EQ(make_file_link(root / "missing", root / "dangling"), LinkFixture::created);
+    EXPECT_THROW(folder.open(name("dangling")), f::NotFound);
+    EXPECT_EQ(folder.remove(name("dangling")), f::Removal::removed);
+}
+
+TEST_F(Native, FilenameResolutionFollowsTargetsAndRemovalDeletesOnlyTheEntry) {
+    auto original = create("target");
+    if (make_file_link(root / "data", root / "alias") == LinkFixture::permission_unavailable) {
+        GTEST_SKIP() << "Link fixture requires Windows symbolic-link creation permission";
+    }
+    auto alias = folder.open(name("alias"), {f::FileAccess::read_only});
+    EXPECT_EQ(alias.physical(), original.physical());
+    EXPECT_EQ(folder.physical(name("alias")), original.physical());
+    EXPECT_EQ(alias.read(Offset::zero(), Count::bytes(99)), bytes("target"));
+    struct Outside {
+        std::filesystem::path path;
+        ~Outside() {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+        }
+    } outside{root.parent_path() / f::SystemUuidSource{}.next().text()};
+    {
+        std::ofstream stream(outside.path, std::ios::binary);
+        stream.exceptions(std::ios::failbit | std::ios::badbit);
+        stream << "external";
+    }
+    const auto staging =
+        f::detail::NameAccess::create(name("pending"), f::SystemUuidSource{}.next());
+    ASSERT_EQ(make_file_link(outside.path, root / staging.native()), LinkFixture::created);
+    auto leftovers = folder.leftovers();
+    ASSERT_EQ(leftovers.size(), 1);
+    auto inspection = folder.open(leftovers.front().temporary);
+    EXPECT_EQ(inspection.read(Offset::zero(), Count::bytes(99)), bytes("external"));
+    EXPECT_EQ(folder.physical(leftovers.front().temporary), inspection.physical());
+    EXPECT_EQ(folder.remove(leftovers.front().temporary), f::Removal::removed);
+    EXPECT_TRUE(std::filesystem::exists(outside.path));
+    EXPECT_EQ(folder.remove(name("alias")), f::Removal::removed);
+    EXPECT_EQ(folder.open(name("data")).physical(), original.physical());
+    ASSERT_EQ(make_file_link(root / "absent", root / "dangling"), LinkFixture::created);
+    EXPECT_THROW(folder.open(name("dangling")), f::NotFound);
+    EXPECT_EQ(folder.remove(name("dangling")), f::Removal::removed);
 }

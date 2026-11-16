@@ -217,15 +217,12 @@ std::shared_ptr<NativeFile> open_native(const std::shared_ptr<NativeFolder> &fol
 NativeOperations::file_handle NativeOperations::open_file(const folder_handle &folder,
                                                           const std::filesystem::path &name,
                                                           OpenOptions options) {
-    return open_native(folder, name,
-                       (options.access == FileAccess::read_only ? O_RDONLY : O_RDWR) |
-                           (options.links == LinkPolicy::no_follow ? O_NOFOLLOW : 0),
+    return open_native(folder, name, options.access == FileAccess::read_only ? O_RDONLY : O_RDWR,
                        IoFault::open_file);
 }
 NativeOperations::file_handle NativeOperations::create_file(const folder_handle &folder,
                                                             const std::filesystem::path &name) {
-    return open_native(folder, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW,
-                       IoFault::create_temporary);
+    return open_native(folder, name, O_RDWR | O_CREAT | O_EXCL, IoFault::create_temporary);
 }
 Removal NativeOperations::remove(const folder_handle &folder, const std::filesystem::path &name) {
     if (::unlinkat(folder->descriptor, name.c_str(), 0) == 0) {

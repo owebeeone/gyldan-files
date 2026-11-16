@@ -117,6 +117,14 @@ and a power loss can be simulated exactly.
   A folder lists its temporary names apart from its entries, each with the
   real name it was made for. Only a name of exactly the temporary form is
   listed there, and gyldan-files removes none unasked.
+  A recognized temporary entry supports a metadata-only physical-identity query
+  and an explicit read-only open for bounded inspection. A temporary open
+  accepts no write-access option and its handle refuses mutation, including
+  filesystem metadata changes. These operations use ordinary filesystem name
+  resolution; a missing entry is NotFound and other failures remain I/O errors. A recognized temporary
+  name supports metadata-only physical identity and explicit read-only bounded
+  inspection, without conversion to a published name. Opens use ordinary
+  filesystem link resolution; no target-containment policy is imposed.
 - **FILES-24.** A file's number of names can be read, so that a file with a
   second name elsewhere is detected.
 - **FILES-25.** A folder can be made, together with every ancestor that is
