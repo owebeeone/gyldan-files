@@ -1,0 +1,77 @@
+# gyldan-files
+
+C++23 file, folder, lock, mapping and identity services. Generic protocols and
+memory bindings are header-only; CMake selects a compiled Linux, macOS or Windows
+adapter. Authored C++ contains no preprocessor conditionals.
+
+```cmake
+find_package(gyldan-files CONFIG REQUIRED)
+target_link_libraries(memory_client PRIVATE gyldan::files)
+target_link_libraries(native_client PRIVATE gyldan::files_native)
+```
+
+Include `<gyldan/files/files.h>`. Native objects are move-only; copying a
+`MemoryFile` shares its open state. Reopening a name gets independent health state
+and the same backing bytes. Exceptions expose typed reasons, operations, native
+error codes and owned subjects.
+
+```cpp
+namespace files = gyldan::files;
+namespace base = gyldan::base;
+files::MemoryFolders folders;
+auto folder = folders.make(files::FolderPath::from_native("example"));
+auto name = files::FileName::from_native("data");
+folder.create(name, [](auto& file) { file.append(base::view_of("hello")); });
+auto file = folder.open(name);
+auto bytes = file.read(base::ByteOffset::zero(), file.length());
+```
+
+Mappings retain their backing open state, have fixed lengths in 64 KiB units,
+and support durable-range observers. `BasicMapping<Operations>` supplies the
+same protocol to scripted native-operation fixtures; `Mapping` selects the real
+adapter. There is deliberately no memory-only substitute for native mappings.
+
+## Build and test
+
+Use installed `gyldan-base`/`gyldan-testing` packages, or point
+`GYLDAN_DEPENDENCY_ROOT` at a directory containing those repositories.
+
+```sh
+cmake --preset debug -DGYLDAN_DEPENDENCY_ROOT=..
+cmake --build --preset debug
+ctest --preset debug
+```
+
+Run the workspace's private host/compiler matrix concurrently:
+
+```sh
+gyldan-gci --repo gyldan-files --dependency gyldan-base=gyldan-base --dependency gyldan-testing=gyldan-testing --platforms rpi,rpi-xfs,rpi-btrfs,win11-x64-ntfs,win10-x64-ntfs,win11-x64-refs,win10-x64-refs,macos-arm,macos-x86,wsl-gcc,wsl-clang --parallel
+```
+
+GCI obtains login, toolchain and Debug/Release details from `~/.gci/config.yml`.
+Credentials and local machine configuration stay outside the source tree.
+
+The filesystem matrix covers Windows 10 and Windows 11 with NTFS and ReFS,
+macOS with APFS, Raspberry Pi with ext4, XFS and Btrfs, and WSL with ext4 using
+GCC and Clang. Filesystem-specific profiles select both build and test storage;
+the test suite independently verifies the filesystem containing actual test data.
+Host mappings, credentials and storage locations are held in private GCI
+configuration on all four controllers.
+
+## Current platform limits
+
+Windows file creation uses no-replace, write-through publication followed by a
+flush of the same file. Folder sync returns `post_name_file_required` there.
+That route does **not** prove the durability of directory ancestors. Consequently
+Windows `DiskFolders::make` reports `IoError(sync_folder,
+operation_not_supported)` rather than return a false durability guarantee; it may
+have created directories before reporting failure. `open` works on a directory
+prepared by the application or installer. FILES-25/26 remain open on Windows.
+
+The Windows boot source queries the kernel boot-environment GUID dynamically.
+It fails explicitly if unavailable. Same-boot stability is tested between
+processes; restart, hibernation and Fast Startup acceptance remain outstanding.
+Physical power-loss and full-device tests are also outside ordinary GCI runs.
+
+See [API](dev-docs/API.md), [design](dev-docs/DESIGN.md) and
+[validation](dev-docs/VALIDATION.md) for contracts, evidence and outstanding gates.

@@ -1,7 +1,8 @@
 # gyldan-files: requirements
 
-Status: 16 November 2026. Requirements, with proposed interfaces. A signature
-marked *proposed* is a starting point, not a decision.
+Status: 17 November 2026. Behavioral requirements. [API.md](API.md) selects the
+implemented interface; [VALIDATION.md](VALIDATION.md) records passing checks and
+remaining acceptance gates, including Windows durable directory creation.
 
 ## Purpose
 
@@ -295,191 +296,18 @@ and a power loss can be simulated exactly.
 - **FILES-68.** A file in a folder in memory can be given a second name, so
   that FILES-14, FILES-24 and FILES-38 are tested in memory.
 
-## Interface (proposed)
+## Selected API
 
-Namespace `gyldan::files`.
+[API.md](API.md) selects names, signatures, result types and ownership rules
+for the first implementation. It supersedes the former illustrative interface
+without changing the requirements above. In particular it fixes bounded
+writes, shrinking-only truncate, failed-sync poison, named platform outcomes,
+staged creation/compound diagnostics, one shared/exclusive lock, fixed mapping
+and observer lifetimes. DESIGN sections 15–17 record the OS file boundary,
+probe reuse plan and required acceptance work.
 
-```cpp
-// ---- names
-class FileName;                 // one name in a folder; made from text, refused if it is not one name
-class FolderPath;               // where a folder is: a path on disk, or a path in a MemoryFolders
-class NameCount;                // FILES-24: typed number: one(), is_one()
-class PhysicalFile;             // FILES-14: compares equal for one file, whatever name reached it
-
-// ---- files
-template<class F>
-concept File = requires(F& file, const F& reader, base::ByteView bytes, base::ByteOffset at, base::ByteCount count) {
-    { reader.length() } -> std::same_as<base::ByteCount>;
-    { reader.read(at, count) } -> std::same_as<base::Bytes>;     // fewer at the end of the file
-    file.append(bytes);                                          // throws IoError
-    file.write_at(at, bytes);                                    // FILES-17: within current length; throws IoError
-    file.sync();                                                 // throws IoError
-    file.make_read_only();                                       // FILES-18: filesystem guard, not mapping protection
-    file.truncate(count);                                        // FILES-15: never lengthens
-    file.allocate(count);                                        // FILES-43: to this length, storage allocated; throws IoError
-};
-
-class DiskFile;                 // meets File
-class MemoryFile {              // meets File; copies share one content
-public:
-    static MemoryFile holding(base::Bytes bytes);
-    void fail_appends_beyond(base::ByteCount length);
-    void fail_writes_after(base::ByteCount count);                // FILES-61: bytes of each write_at before failure
-    void fail_syncs();
-    void fail_allocations();                  // FILES-66
-    void fail_make_read_only();              // FILES-18: injected IoError
-    void heal();
-    const base::Bytes& bytes() const;         // what a power loss might keep
-    base::Bytes durable_bytes() const;        // what a power loss is sure to keep
-};
-
-// ---- folders
-enum class Creation { created, name_taken };
-struct Leftover { FileName temporary; FileName made_for; };      // FILES-23
-
-template<class D>
-concept Folder = requires(D& folder, const D& reader, const FileName& name) {
-    typename D::file;                                            // meets File
-    typename D::lock;                                            // meets FileLock; named by LockName<D>
-    { reader.entries() } -> std::same_as<std::vector<FileName>>; // real names only
-    { folder.open(name) } -> std::same_as<typename D::file>;     // throws NotFound, IoError
-    { folder.create(name, /* a function that writes the new file */) } -> std::same_as<Creation>;   // FILES-21, FILES-22, FILES-27
-    folder.remove(name);
-    folder.sync();
-    { reader.leftovers() } -> std::same_as<std::vector<Leftover>>;   // FILES-23
-    { reader.physical(name) } -> std::same_as<PhysicalFile>;     // FILES-14
-    { reader.names_of(name) } -> std::same_as<NameCount>;        // FILES-24
-};
-
-class DiskFolder;               // meets Folder
-class MemoryFolder {            // meets Folder; copies share one content
-public:
-    void fail_naming();                                          // FILES-65
-    void fail_syncs();
-    void fail_locks();                                           // FILES-66: IoError, not LockBusy
-    void heal();
-    std::vector<FileName> durable_entries() const;               // what a power loss is sure to keep
-    void add_name(const FileName& existing, const FileName& second);   // FILES-68
-};
-
-// Where folders are opened and made (FILES-25, FILES-26, FILES-67).
-template<class T>
-concept Folders = requires(T& folders, const FolderPath& path) {
-    typename T::folder;                                          // meets Folder
-    { folders.open(path) } -> std::same_as<typename T::folder>;  // throws NotFound, IoError
-    { folders.make(path) } -> std::same_as<typename T::folder>;  // with missing ancestors, durably
-};
-
-class DiskFolders;              // meets Folders; its folder is DiskFolder
-class MemoryFolders {           // meets Folders; its folder is MemoryFolder
-public:
-    void fail_making();
-    void fail_syncs();
-    void heal();
-    std::vector<FolderPath> durable_folders() const;             // what a power loss is sure to keep
-};
-
-// ---- locks
-enum class LockHold { alone, shared };                           // FILES-31, FILES-39
-
-template<class D>
-class LockName {                // FILES-73: the folder and the name of a lock file
-public:
-    LockName(D& folder, FileName name);
-};
-
-// Taken when made from what names it, released when destroyed.
-template<class L>
-concept FileLock = std::destructible<L> &&
-    std::constructible_from<L, const typename L::name_type&> &&             // FILES-73: taken alone
-    std::constructible_from<L, const typename L::name_type&, LockHold> &&   // FILES-39
-    requires(L& lock, const L& held) {
-        { held.hold() } -> std::same_as<LockHold>;
-        lock.make_shared();                                      // FILES-72; throws IoError
-    };
-
-class DiskLock {                // meets FileLock; making one makes the file (FILES-36)
-public:
-    using name_type = LockName<DiskFolder>;
-    explicit DiskLock(const name_type& name);                    // alone; throws LockBusy, IoError
-    DiskLock(const name_type& name, LockHold hold);              // throws LockBusy, IoError
-    LockHold hold() const noexcept;
-    void make_shared();                                          // FILES-72; throws IoError
-};
-class MemoryLock;               // meets FileLock; its name_type is LockName<MemoryFolder>; throws LockBusy, IoError
-
-// ---- mapping
-enum class MappingAccess { read_only, read_write };
-class AddressLimit;             // FILES-70: an address a mapping must lie wholly below; none(), below(address)
-
-template<class O>               // FILES-71: for tests
-concept DurableObserver = requires(O& observer, base::ByteOffset from, base::ByteCount count) {
-    observer.made_durable(from, count);                // the range asked for; called before make_durable returns
-};
-
-class Mapping {
-public:
-    static base::ByteCount unit() noexcept;                                    // FILES-49
-    // FILES-40, FILES-70; throws IoError, BadMappingLength, MappingOutOfRange.
-    static Mapping map(DiskFile&, base::Alignment start, MappingAccess access,
-                       AddressLimit limit = AddressLimit::none());
-    std::byte* base() const noexcept;
-    base::ByteCount length() const noexcept;           // the file's full length; never changes
-    MappingAccess access() const noexcept;
-    void make_durable(base::ByteOffset from, base::ByteCount count);   // FILES-46; throws IoError
-    void make_durable();                               // FILES-47: the whole file
-    void make_read_only();                             // FILES-48
-    template<DurableObserver Observer>
-    void report_durable_to(Observer& observer);        // FILES-71
-};
-
-class Reservation {                                    // FILES-45
-public:
-    static Reservation reserve(base::ByteCount size);  // throws IoError
-    std::byte* base() const noexcept;
-    base::ByteCount size() const noexcept;
-};
-
-// ---- the system
-class BootIdentity {                                   // FILES-50, FILES-54
-public:
-    static base::ByteCount largest() noexcept;         // 64 bytes
-    static BootIdentity none() noexcept;               // no boot recorded
-    static BootIdentity from_bytes(base::ByteView bytes);   // throws if longer than largest()
-    base::ByteView bytes() const noexcept;
-    bool is_none() const noexcept;
-    friend bool operator==(const BootIdentity&, const BootIdentity&) noexcept;
-};
-template<class B> concept BootSource = requires { { B::current() } -> std::same_as<BootIdentity>; };
-struct SystemBoot { static BootIdentity current(); };  // throws IoError (FILES-52)
-
-class ProcessIdentity;          // FILES-53: equal within one process, different in a child of fork
-template<class P> concept ProcessSource = requires { { P::current() } -> std::same_as<ProcessIdentity>; };
-struct SystemProcess { static ProcessIdentity current() noexcept; };
-
-class SystemUuidSource {        // meets base::UuidSource; FILES-51
-public:
-    base::Uuid next();
-};
-
-// ---- errors
-enum class IoFault {
-    open, read, append, sync, truncate, allocate, create, name, list, remove, make_folder,
-    map, protect, make_file_read_only, lock, share_lock, boot,
-};
-class IoError  : public std::runtime_error {
-public:
-    IoFault fault() const noexcept;                    // which operation failed
-    std::error_code code() const noexcept;             // the system's own error code
-    const std::string& subject() const noexcept;       // the name of the file or folder
-};
-class NotFound : public std::runtime_error {};         // FILES-29
-class LockBusy : public std::runtime_error {};
-class BadMappingLength : public std::invalid_argument {};   // FILES-49
-class MappingOutOfRange : public std::runtime_error {};     // FILES-70
-```
-
-A test supplies its own `BootSource` and `ProcessSource` for FILES-64.
+Native and memory bindings now exist. Passing functional tests do not complete
+every native acceptance gate; see VALIDATION.md. Requirements remain unchanged.
 
 ## Tests required
 

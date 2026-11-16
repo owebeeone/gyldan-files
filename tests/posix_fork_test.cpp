@@ -1,0 +1,52 @@
+#include <gtest/gtest.h>
+#include <gyldan/files/files.h>
+#include <sys/wait.h>
+#include <unistd.h>
+namespace f = gyldan::files;
+TEST(NativeFork, ChildAndGrandchildCannotKeepOrUnlockParentHold) {
+    f::DiskFolders folders;
+    auto path = std::filesystem::temp_directory_path() / f::SystemUuidSource{}.next().text();
+    auto folder = folders.make(f::FolderPath::from_native(path));
+    auto name = f::FileName::from_native("lock");
+    f::DiskLock::name_type key(folder, name);
+    f::DiskLock owner(key);
+    const auto parent = f::SystemProcess::current();
+    const auto pid = ::fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        if (owner.status() != f::LockStatus::inherited || f::SystemProcess::current() == parent) {
+            ::_exit(10);
+        }
+        owner.release();
+        try {
+            f::DiskLock rival(key);
+            ::_exit(11);
+        } catch (const f::LockBusy &) {
+        }
+        const auto child = f::SystemProcess::current();
+        const auto grandchild = ::fork();
+        if (grandchild < 0) {
+            ::_exit(12);
+        }
+        if (grandchild == 0) {
+            ::_exit(f::SystemProcess::current() != child && f::SystemProcess::current() != parent
+                        ? 0
+                        : 13);
+        }
+        int status = 0;
+        if (::waitpid(grandchild, &status, 0) != grandchild) {
+            ::_exit(14);
+        }
+        ::_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 15);
+    }
+    int status = 0;
+    ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+    EXPECT_THROW(f::DiskLock{key}, f::LockBusy);
+    owner.release();
+    EXPECT_NO_THROW(f::DiskLock{key});
+    folder.remove(name);
+    std::error_code error;
+    std::filesystem::remove_all(path, error);
+}

@@ -1,11 +1,13 @@
 # gyldan-files design
 
-Status: 16 November 2026. Design for implementation, not a claim that platform
-code or tests already exist. [REQUIREMENTS.md](REQUIREMENTS.md) is authoritative.
-The shared [design brief](../../dev-docs/DESIGN_BRIEF.md) and
+Status: 17 November 2026. Generic/memory and Linux/macOS/Windows native bindings
+are implemented. [VALIDATION.md](VALIDATION.md) records test evidence and remaining
+acceptance gates; this is not full requirement acceptance. In particular, Windows
+durable recursive directory creation remains unsupported and fails explicitly.
+[REQUIREMENTS.md](REQUIREMENTS.md) is authoritative. The shared
+[design brief](../../dev-docs/DESIGN_BRIEF.md) and
 [contract record](../../dev-docs/DEPENDENCY_CONTRACTS.md) govern coordination.
-Names added below are proposed API spelling; their required behavior is stated
-separately from the platform mechanisms chosen to provide it.
+[API.md](API.md) selects first-build names, signatures and ownership rules.
 
 ## 1. Responsibility and scope
 
@@ -37,7 +39,7 @@ provide a second production file/lock implementation.
 
 ## 2. Module structure
 
-The proposed modules separate protocol from system calls:
+The modules separate protocol from system calls; section 15 selects their paths:
 
 | Module | Responsibility |
 | --- | --- |
@@ -97,7 +99,7 @@ failure, following BASE-60 through BASE-62.
 ## 4. File contract and health state machine
 
 The `File` contract includes `length`, positional `read`, `append`, bounded
-`write_at`, `sync`, shrinking `truncate`, `allocate` and the proposed
+`write_at`, `sync`, shrinking `truncate`, `allocate` and the selected
 `make_read_only()` filesystem guard. `read(at, count)`
 returns fewer bytes only at EOF. Its arithmetic is checked before entering
 the OS; a huge requested length is never narrowed silently. Short successful
@@ -170,7 +172,7 @@ needed and no reader may skip validation based on permission state.
 
 Mapped owns the required sequence: make the body durable, use the existing
 bounded write for its seal, sync that seal, then call this setter. Files
-does not interpret that seal. Failure raises `IoError` with proposed operation
+does not interpret that seal. Failure raises `IoError` with operation
 `make_file_read_only`, native code and subject; it neither erases prior sync
 success nor truncates or rewrites contents. A failed permission update is
 not a failed file-byte sync and does not enter `sync_failed` by itself.
@@ -182,7 +184,7 @@ absence never changes content-validation rules.
 `File::sync()` reaches the strongest required device-flush operation and
 propagates failure. It is not implemented as a stream flush or close. Proposed
 bindings are Linux `fsync`, macOS `F_FULLFSYNC`, and Windows `FlushFileBuffers`.
-For mapped modifications, `Mapping::sync(range)` first completes the mapping
+For mapped modifications, `Mapping::make_durable(range)` first completes the mapping
 flush and then the file's device flush; the operation includes file metadata.
 The Windows sequence is `FlushViewOfFile` followed by `FlushFileBuffers` as
 documented by [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-flushviewoffile).
@@ -254,8 +256,8 @@ own staging entry. Successful cleanup leaves no final name from this attempt,
 so ordinary retry can create it again.
 
 If cleanup removal or its namespace sync also fails, preserve both original
-and cleanup errors, each with operation, native code and subject. The proposed
-compound diagnostic also carries the attempted path and any observed remaining
+and cleanup errors, each with operation, native code and subject. The selected
+CreationFailed diagnostic also carries the attempted path and any observed remaining
 entry's path/physical identity when available, distinguishing that observation
 from merely knowing which file was originally created. A failed inspection or uncertain
 remove/sync must not become a claim that the entry is present or absent.
@@ -268,7 +270,7 @@ On retry, an existing entry is inspected and revalidated by its owning
 consumer. `create` retains no-replace behavior; neither retry nor cleanup
 overwrites a winner. Files supplies compound diagnostics without interpreting
 file formats or treating this as a model transaction's unknown commit outcome.
-The failure semantics are settled; exact diagnostic accessors remain proposed.
+The failure semantics are settled; API.md now selects the diagnostic accessors.
 
 `leftovers()` reports staging names, not proof that their creators have died
 or permission to delete them. A creator's RAII owner removes only its own
@@ -436,7 +438,7 @@ alignment, range flush, whole flush and address-limit cleanup on every target.
 and compare it. `SystemBoot::current()` must agree across processes and remain
 stable for one boot. Its stored representation is at most 64 bytes and
 round-trips exactly. `none()` is distinct from every real identity; an oversized
-representation is refused. Failure is an I/O error named `boot_unavailable`,
+representation is refused. Failure is an I/O error with `IoFault::boot`,
 never a fresh random
 value, current timestamp or rounded “now minus uptime.” The latter can differ
 between processes or change when clocks are adjusted.
@@ -582,10 +584,10 @@ errors and observable effects, not message wording or those consumers' formats.
 
 ## 13. Implementation sequence and completion gates
 
-1. Agree the exact `File`, `Folder`, `DiskLock`, mapping and reservation
-   signatures with journal/catalog/mapped, including the bounded write
-   required by FILES-17. Finalize named errors and
-   lifetime contracts before consumers bake in signatures.
+1. Implement the API.md contracts and compile consumer-facing fixtures for
+   File/Folder/Lock/mapping/reservation, including FILES-17 bounded writes and
+   named errors/lifetimes. Coordinate necessary amendments explicitly with
+   journal/catalog/mapped rather than inventing parallel API spellings.
 2. Implement pure types, the file-health state machine, memory world and
    contract tests. Demonstrate precise failed-sync and staged-create crash
    behavior without a filesystem.
@@ -643,3 +645,210 @@ No new reclamation policy, journal format, database lock ordering, persistent
 file naming scheme or model API is introduced here. All listed file primitives,
 platform feasibility and consumer handshakes above remain required before
 this repository is declared implemented.
+
+## 15. Selected implementation boundary and API
+
+The owner requested an exact first-build interface after comparison with the
+macOS scratch probes. [API.md](API.md) records it. Header-only generic
+protocols depend on substitutable operations; the selected native implementation
+is a compiled OS boundary. Memory-only consumers need no native object file.
+Export `gyldan::files` for generic/memory code and `gyldan::files_native` for
+the selected native binding, which links files and its system libraries.
+
+Selected source layout:
+
+```text
+include/gyldan/files/
+  types.h, names.h, faults.h
+  basic_file.h, basic_folder.h, memory.h, files.h
+  detail/native.h
+platform/linux/native_operations.cpp
+platform/macos/native_operations.cpp
+platform/windows/native_operations.cpp
+platform/posix/native.inc
+cmake/gyldan-files-config.cmake.in
+tests/
+```
+
+CMake selects exactly one native translation unit. The Linux and macOS files
+share a private POSIX-only implementation fragment for descriptors, flock,
+fork tracking and mmap; their sync, allocation, publication, boot and entropy
+operations are separate. The fragment includes its own prerequisites and has no
+OS branches. Win32 APIs exist only in the Windows source. The common native
+header declares opaque RAII resource owners without OS headers or raw handles.
+`BasicMapping<Operations>` shares validation, poison, sync serialization and
+observer lifetime with fault-injecting native fixtures; `Mapping` aliases the
+selected real operations policy.
+
+There are **no authored C++ conditional-compilation directives**, including a
+shared file with large platform branches. No include-selection shim is needed:
+the build selects it. SDK macro settings such as NOMINMAX are private build
+definitions. Native SDK/standard-library internals are not authored source.
+Check every authored OS file, including inactive ones. Generic headers include
+no OS headers and make no filesystem/system calls through std::filesystem;
+portable path values do not authorize generic filesystem inspection.
+
+Shared code owns checked ranges, short-I/O loops over policy operations, handle
+health, staging/publication/cleanup protocol and memory fault schedules. Each
+native operation captures its error code immediately, before cleanup can change
+it. Adopt resources into nonthrowing RAII ownership before a later allocation,
+callback or sync can fail. Destruction is cleanup, never implicit durability.
+
+### Named OS differences
+
+Do not expose an OS-name switch to consumers. Selected API results describe
+the operation actually completed:
+
+| Result | Meaning and protocol consequence |
+| --- | --- |
+| SyncReport | Device barrier, or ordinary sync only because the stronger route is genuinely unsupported on this filesystem. Real failure is an exception. |
+| NamespaceSyncReport | Directory barrier completed, or creation must perform post-name file sync. The generic creator completes that route before returning success. |
+| AllocationReport | Backing storage reserved, or unsupported-preallocation length-only fallback. Ordinary allocation failure never selects fallback. |
+| DowngradeReport | Successful atomic or non-atomic conversion; failed conversion invalidates/releases the owner and throws. |
+
+These routes can vary by filesystem, not just by compilation target. The memory
+binding can exercise them explicitly. Native policies classify only documented,
+validated unsupported responses; do not turn all EINVAL/EIO results into a
+fallback. Retry interruptible calls as specified without losing the original
+failure. A directory no-op is not by itself proof that recursive folder creation
+or final-name durability has succeeded.
+
+### Contracts made explicit
+
+- File sync failure poisons that open handle; append/write_at/sync/allocate
+  refuse without further native calls. Only successful strict shrinking cutback
+  clears refusal. Equal/larger truncate and clearing an injected fault do not.
+- write_at validates its entire range before effects, and truncate never
+  grows. The disk/memory behavior is identical. File read-only guard operations
+  are independent of mapping protection and byte-durability evidence.
+- Folders expose create(name, void(file&)) with owned staging, no-replace
+  publication and route-complete namespace durability. CreationFailed preserves
+  the original exception, every cleanup error, and evidence-based observations.
+  Cleanup never removes a known competing identity; caller namespace exclusion
+  remains necessary against unrelated replacement races.
+- Locks expose one named shared/exclusive primitive, never blocking acquisition,
+  a byte-range query or an upgrade. POSIX uses handle-owned flock; Windows uses
+  LockFileEx. Do not retain legacy fcntl compatibility locks or path-keyed
+  ownership registries. Native fork hooks close child copies without unlocking
+  the parent's description and without allocating/freeing C++ containers in
+  the child callback.
+- Mapping uses one complete preallocated file with fixed address/length. There
+  is no extend/follow operation. Alignment envelope, upper-address limit,
+  read-only creation/protection and exception cleanup are mandatory on all OSes.
+  Applications never sweep/prefault the body merely to create the map.
+- Observer registration is an explicit RAII token; exact requested ranges are
+  notified after completed durability. Callbacks are serialized and nonthrowing.
+  Detachment waits for in-flight calls; a failed flush emits no success event.
+  Per-open sync health checks, barriers and notification are serialized so a
+  queued flush cannot silently turn a previous failure into a claimed success.
+- Process identity first-use setup may fail; SystemProcess::current is not
+  falsely noexcept. Boot and entropy errors have their own operations/subjects.
+  No boot-source uncertainty is hidden with a generated/time-based identity.
+- Memory worlds model per-open poison separately from backing bytes, physical
+  aliases, namespace durability, downgrade failure and old/new overwrite crash
+  alternatives. A durable-prefix shortcut refuses inspection after overwrites;
+  CrashState is the required route for those tests.
+
+## 16. Probe reuse and identified divergences
+
+Inspected read-only on macOS:
+`gyldan-files/scratch/probe-src/`.
+The inspected subset has fifteen C++ headers/sources with no conditional
+directives. It is not a complete files implementation or acceptance suite.
+The older Python region-lock notes report primitive checks on Windows NTFS,
+WSL ext4 and native macOS APFS; that is historical primitive evidence, not a
+fresh passing run of the selected API. No scratch directories were copied.
+
+| Probe material | Reuse | Required changes / exclusions |
+| --- | --- | --- |
+| prop4/platform_windows.cpp | Native RAII outline, shared mapping primitives, mapped-page then file flush ordering, nonblocking LockFileEx calls | Fixed whole-file map only; remove growth/follow/multiple-growth-view protocol. Add shared/downgrade route, full backing allocation proof, read-only protection, address bounds and complete exception cleanup. |
+| prop4/platform_posix.cpp | Aligned reservation/map outline, EINTR-aware positional reads, CLOEXEC and preallocation helpers | Split Linux/macOS native implementations; remove segment_header/slice/SegmentError imports, growing mappings, blocking/query byte-lock API and process-owned lock registry. |
+| prop4/posix_macos/posix_backing.h | F_PREALLOCATE and mapped flush/full-sync mechanism | Stronger-sync fallback must distinguish unsupported operation from real errors; do not reuse its unconditional fallback. Preserve zero-readable storage without touching the whole mapping. |
+| prop4/posix_linux/posix_backing.h | posix_fallocate retry/fallback mechanism | Retain only unsupported fallback; use the selected native file barrier and checked typed sizes. Verify all-zero unwritten bytes and physical exhaustion behavior. |
+| journal/include/gyld_journal/file.h | Read/append loops, disk/memory behavioral pairing, partial-append fault scenario | Extract POSIX calls from generic/memory headers; add bounded writes, structured failures, health poison and shrinking-only truncate. Current PosixFile::truncate can grow while MemoryFile clamps. |
+| journal/platform/{linux,macos} | Selected-include-directory precedent and native sync calls | Complete three-platform coverage; capture native errors, including directory sync, and fix macOS fallback. |
+| journal/include/gyld_journal/lock.h | Historical ownership/alias counterexamples | Do not transplant process-owned locks or journal-specific publication offsets. |
+| prop8/api/gyld8/file_lock.h and platform lock helpers | Later handle-owned/shared lock semantics, downgrade and fork-close reasoning | Move OS calls into native files; remove legacy journal interoperability and two-file JournalLock policy. Rework child-hook cleanup to avoid container freeing and verify fork races. Implement the Windows equivalent. |
+| prop8/platform/{linux,macos}/gyld8_boot_platform.h | Kernel boot-ID sources | Wrap in typed BootIdentity/IoError, check failures and add a verified Windows source. These helpers alone do not implement entropy/process/test-source contracts. |
+| prop8/tests/heap_lock.h | Simple contention scenario | Replace path-only exclusive set with backing-identity shared/exclusive state, downgrade and injected I/O failures. |
+| region_lock_probe.py and locking notes | Primitive-behavior scenarios and historical evidence | Port relevant checks into native acceptance fixtures. Their mixed-OS exploratory Python is not the production C++ architecture or a composed-durability proof. |
+
+Keep the actual useful native operations, not old namespaces and dependency
+boundaries: files owns no segment header, journal role/format or database model.
+Generic protocols and native adapters use base's semantic quantities and error
+representation. Port behavioral tests rather than importing the old mini-test
+framework. No claim is made that the old Windows mapping source supplies the
+later file/lock/boot APIs.
+
+## 17. Implementation gates for the selected API
+
+1. Implement pure types, concepts and memory bindings against API.md. Exercise
+   exact return types and misuse errors before consumers adopt the interface.
+   Share file/folder/lock protocol suites across disk and memory worlds.
+2. Build the selected native declarations and RAII resources on macOS, Linux
+   and Windows. Keep all other OS sources in the source-rule audit. Native
+   call shims preserve operation/code/subject and allow deterministic fault
+   injection without message parsing.
+3. Prove strongest-sync success, unsupported fallback and EIO failure separately.
+   Fail file sync, heal the native fault, and verify poison still refuses calls;
+   successful strict cutback then sync is a separate recovery test. Check
+   equal/larger truncate, bounded writes and native-size overflow before I/O.
+4. Prove no-replace publication under two spawned creators, winner preservation,
+   every post-name failure and cleanup/removal/restoration/sync combination.
+   Verify native Windows post-name file sync and recursive folder durability;
+   do not declare FILES-25/27/28 met from a no-op Folder::sync alone.
+5. Run same/cross-process shared/exclusive locks, unrelated-handle closes,
+   aliases, downgrade success/failure, killed owners, spawn inheritance and
+   POSIX child/grandchild cleanup under concurrent parent activity. Check
+   failed owners never continue to report a live hold.
+6. Test native fixed mappings: positive 64 KiB units, required alignments and
+   reserved gaps, whole-extent address limits, independent-process coherence,
+   read-only faults, protection-in-place, full/range flush and observer lifetime.
+   Inject every reservation/map/section/tracking-allocation failure and verify
+   complete cleanup. No full-body application touch/prefault is permitted.
+7. Establish and record a stable Windows boot source and its restart/hibernate/
+   Fast Startup behavior, plus Linux/macOS native sources and all entropy
+   failure paths. An API choice is not evidence that a native route works.
+8. Run consumer suites over memory worlds, then required native fixtures and
+   the seven configured GCI environments in parallel, Debug and Release.
+   Record exact OS/filesystem/toolchain versions. Native Linux/Pi supplements
+   WSL; neither Windows nor POSIX-only results stand for another platform.
+
+The preexisting requirement-coverage table remains the completion checklist.
+This section remains the acceptance checklist. See VALIDATION.md for executed
+checks and the remaining native feasibility/hardware validation gates.
+
+
+## 18. Implemented native routes and remaining acceptance
+
+Linux uses fsync, posix_fallocate, renameat2(RENAME_NOREPLACE), flock and mmap.
+macOS uses F_FULLFSYNC with ordinary fsync fallback only for unsupported requests,
+F_PREALLOCATE, renameatx_np(RENAME_EXCL), flock and mmap. POSIX fork hooks close
+child lock descriptors without unlocking shared parent descriptions or freeing
+containers; the native identity registry is quiesced across fork too.
+
+Windows uses FlushFileBuffers, allocation/EOF information classes, MoveFileExW
+without replacement and with WRITE_THROUGH, LockFileEx, VirtualAlloc2 placeholders
+and MapViewOfFile3. Alignment gaps remain reserved until mapping destruction.
+Protected-file removal uses a deletion handle and POSIX-semantics disposition so
+existing open handles do not leave the name delete-pending. Guard restoration
+failures are retained as compound diagnostics.
+
+Windows Folder::sync selects the documented API's post-name-file route. The
+common recursive make protocol refuses that result with operation_not_supported:
+a post-name file barrier cannot synchronize a newly made directory ancestor.
+This leaves FILES-25/26 open on Windows. This is an implementation limitation,
+not a revised requirement or a claim that Windows cannot support the requirement.
+Current native tests prepare their temporary directories through the test harness
+and open them; a separate Windows fixture verifies this explicit refusal.
+
+Windows boot identity uses the boot-environment GUID returned by dynamically
+resolved NtQuerySystemInformation. This native-system interface is not a stable
+public SDK contract. Same-boot cross-process checks pass; restart, hibernate and
+Fast Startup boundaries still require acceptance. Unsupported queries report
+IoError(boot), with no generated replacement identity.
+
+Native barrier calls plus functional GCI tests do not establish hardware
+power-loss survival. Record these remaining gates rather than marking every
+coverage-table row complete. Native sources adapt the useful mechanisms listed
+in section 16; scratch trees were not copied into this project.
