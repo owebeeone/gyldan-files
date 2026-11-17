@@ -29,13 +29,16 @@ SyncReport full_sync(int fd, IoFault operation, const std::filesystem::path &pat
     return {SyncRoute::ordinary_sync_fallback};
 }
 } // namespace
+
 SyncReport NativeOperations::sync_file(const file_handle &file) {
     return full_sync(file->descriptor, IoFault::sync_file, file->path);
 }
+
 NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &folder) {
     full_sync(folder->descriptor, IoFault::sync_folder, folder->path);
     return {NamespaceSyncRoute::directory_barrier};
 }
+
 AllocationReport NativeOperations::allocate(const file_handle &file, base::ByteCount count) {
     if (count == length(file)) {
         return {AllocationRoute::storage_reserved};
@@ -54,6 +57,7 @@ AllocationReport NativeOperations::allocate(const file_handle &file, base::ByteC
     truncate(file, count);
     return {route};
 }
+
 Creation NativeOperations::publish(const folder_handle &folder,
                                    const std::filesystem::path &temporary,
                                    const std::filesystem::path &name) {
@@ -66,6 +70,7 @@ Creation NativeOperations::publish(const folder_handle &folder,
     }
     native_error(IoFault::publish_name, folder->path / name);
 }
+
 BootIdentity NativeOperations::boot() {
     std::array<char, 128> text{};
     std::size_t count = text.size();
@@ -78,6 +83,7 @@ BootIdentity NativeOperations::boot() {
     }
     return BootIdentity::from_bytes(base::view_of(std::string_view(text.data(), length)));
 }
+
 base::Uuid NativeOperations::uuid() {
     base::Uuid::Bytes bytes{};
     int result;

@@ -13,11 +13,13 @@ namespace {
     throw IoError(operation, std::error_code(static_cast<int>(code), std::system_category()),
                   native_subject(operation, path));
 }
+
 class NtStatusCategory final : public std::error_category {
   public:
     const char *name() const noexcept override {
         return "ntstatus";
     }
+
     std::string message(int code) const override {
         std::array<char, 1024> buffer{};
         const auto count =
@@ -28,24 +30,31 @@ class NtStatusCategory final : public std::error_category {
                           : std::string(buffer.data(), count);
     }
 };
+
 const NtStatusCategory ntstatus_category;
+
 [[noreturn]] void native_status(IoFault operation, LONG status) {
     throw IoError(operation, std::error_code(static_cast<int>(status), ntstatus_category),
                   native_subject(operation, {}));
 }
+
 struct Handle {
     HANDLE value = INVALID_HANDLE_VALUE;
+
     ~Handle() {
         if (value != INVALID_HANDLE_VALUE && value != nullptr) {
             ::CloseHandle(value);
         }
     }
 };
+
 struct IdentityState {
     std::atomic<unsigned> maps{0};
 };
+
 std::mutex identities_mutex;
 std::map<PhysicalFile, std::weak_ptr<IdentityState>> identities;
+
 PhysicalFile identify(HANDLE file, const std::filesystem::path &path) {
     FILE_ID_INFO info{};
     if (!::GetFileInformationByHandleEx(file, FileIdInfo, &info, sizeof(info))) {
@@ -55,6 +64,7 @@ PhysicalFile identify(HANDLE file, const std::filesystem::path &path) {
     std::memcpy(&words[2], info.FileId.Identifier, 16);
     return IdentityAccess::physical(words);
 }
+
 std::shared_ptr<IdentityState> shared_identity(PhysicalFile identity) {
     std::lock_guard guard(identities_mutex);
     auto &entry = identities[identity];
@@ -65,6 +75,7 @@ std::shared_ptr<IdentityState> shared_identity(PhysicalFile identity) {
     }
     return value;
 }
+
 LARGE_INTEGER extent(std::uint64_t n) {
     if (n > static_cast<std::uint64_t>(std::numeric_limits<LONGLONG>::max())) {
         throw base::InvalidArgument(base::ArgumentFault::result_does_not_fit);
@@ -73,7 +84,9 @@ LARGE_INTEGER extent(std::uint64_t n) {
     value.QuadPart = static_cast<LONGLONG>(n);
     return value;
 }
+
 constexpr DWORD shares = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
 std::filesystem::path extended_path(const std::filesystem::path &path) {
     std::error_code error;
     auto absolute = std::filesystem::absolute(path, error);
@@ -90,44 +103,59 @@ std::filesystem::path extended_path(const std::filesystem::path &path) {
     return std::filesystem::path(L"\\\\?\\" + text);
 }
 } // namespace
+
 struct NativeFile : Handle {
     std::filesystem::path path;
     std::mutex position;
     std::shared_ptr<IdentityState> identity;
 };
+
 struct NativeFolder : Handle {
     std::filesystem::path path;
 };
+
 struct NativeLock : Handle {
     std::filesystem::path path;
 };
+
 std::uint64_t NativeOperations::process_number() noexcept {
     return static_cast<std::uint64_t>(::GetCurrentProcessId());
 }
-NativeOperations::file_handle NativeOperations::open_append(const std::filesystem::path& path) {
+
+NativeOperations::file_handle NativeOperations::open_append(const std::filesystem::path &path) {
     std::error_code error;
-    if (!path.parent_path().empty()) { std::filesystem::create_directories(path.parent_path(), error); }
-    if (error) { throw IoError(IoFault::make_folder, error, IoSubject::folder(path.parent_path())); }
+    if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path(), error);
+    }
+    if (error) {
+        throw IoError(IoFault::make_folder, error, IoSubject::folder(path.parent_path()));
+    }
     auto file = std::make_shared<NativeFile>();
     file->path = path;
-    file->value = ::CreateFileW(extended_path(path).c_str(), FILE_APPEND_DATA | SYNCHRONIZE,
-        shares, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file->value == INVALID_HANDLE_VALUE) { fail(IoFault::open_file, path); }
+    file->value = ::CreateFileW(extended_path(path).c_str(), FILE_APPEND_DATA | SYNCHRONIZE, shares,
+                                nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file->value == INVALID_HANDLE_VALUE) {
+        fail(IoFault::open_file, path);
+    }
     return file;
 }
-base::ByteCount NativeOperations::append_once(const file_handle& file, base::ByteView bytes) {
+
+base::ByteCount NativeOperations::append_once(const file_handle &file, base::ByteView bytes) {
     if (bytes.size() > std::numeric_limits<DWORD>::max()) {
         fail(IoFault::append, file->path, ERROR_FILE_TOO_LARGE);
     }
     DWORD written = 0;
-    if (!::WriteFile(file->value, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) {
+    if (!::WriteFile(file->value, bytes.data(), static_cast<DWORD>(bytes.size()), &written,
+                     nullptr)) {
         fail(IoFault::append, file->path);
     }
     return base::ByteCount::bytes(written);
 }
+
 ProcessIdentity NativeOperations::process() {
     return IdentityAccess::process({2, ::GetCurrentProcessId()});
 }
+
 std::filesystem::path NativeOperations::absolute(const environment &,
                                                  const std::filesystem::path &path) {
     std::error_code error;
@@ -137,6 +165,7 @@ std::filesystem::path NativeOperations::absolute(const environment &,
     }
     return result.lexically_normal();
 }
+
 NativeOperations::folder_handle NativeOperations::open_folder(const environment &,
                                                               const std::filesystem::path &path) {
     auto result = std::make_shared<NativeFolder>();
@@ -153,6 +182,7 @@ NativeOperations::folder_handle NativeOperations::open_folder(const environment 
     }
     return result;
 }
+
 Creation NativeOperations::mkdir(const environment &, const std::filesystem::path &path) {
     if (::CreateDirectoryW(path.c_str(), nullptr)) {
         return Creation::created;
@@ -163,10 +193,12 @@ Creation NativeOperations::mkdir(const environment &, const std::filesystem::pat
     }
     fail(IoFault::make_folder, path);
 }
+
 IoSubject NativeOperations::subject(const folder_handle &folder,
                                     const std::filesystem::path &name) {
     return IoSubject::file(folder->path / name);
 }
+
 std::vector<std::filesystem::path> NativeOperations::entries(const folder_handle &folder) {
     WIN32_FIND_DATAW item{};
     HANDLE search = ::FindFirstFileW((folder->path / L"*").c_str(), &item);
@@ -176,12 +208,15 @@ std::vector<std::filesystem::path> NativeOperations::entries(const folder_handle
         }
         fail(IoFault::list, folder->path);
     }
+
     struct Search {
         HANDLE value;
+
         ~Search() {
             ::FindClose(value);
         }
     } owner{search};
+
     std::vector<std::filesystem::path> result;
     do {
         std::filesystem::path name(item.cFileName);
@@ -194,6 +229,7 @@ std::vector<std::filesystem::path> NativeOperations::entries(const folder_handle
     }
     return result;
 }
+
 namespace {
 std::shared_ptr<NativeFile> open_native(const std::shared_ptr<NativeFolder> &folder,
                                         const std::filesystem::path &name, OpenOptions options,
@@ -224,15 +260,18 @@ std::shared_ptr<NativeFile> open_native(const std::shared_ptr<NativeFolder> &fol
     return result;
 }
 } // namespace
+
 NativeOperations::file_handle NativeOperations::open_file(const folder_handle &folder,
                                                           const std::filesystem::path &name,
                                                           OpenOptions options) {
     return open_native(folder, name, options, OPEN_EXISTING, IoFault::open_file);
 }
+
 NativeOperations::file_handle NativeOperations::create_file(const folder_handle &folder,
                                                             const std::filesystem::path &name) {
     return open_native(folder, name, {}, CREATE_NEW, IoFault::create_temporary);
 }
+
 Creation NativeOperations::publish(const folder_handle &folder,
                                    const std::filesystem::path &temporary,
                                    const std::filesystem::path &final) {
@@ -257,6 +296,7 @@ Creation NativeOperations::publish(const folder_handle &folder,
     }
     fail(IoFault::publish_name, folder->path / final);
 }
+
 Removal NativeOperations::remove(const folder_handle &folder, const std::filesystem::path &name) {
     const auto path = folder->path / name;
     Handle owner;
@@ -304,51 +344,63 @@ Removal NativeOperations::remove(const folder_handle &folder, const std::filesys
     }
     return Removal::removed;
 }
-Replacement NativeOperations::replace(const folder_handle& folder,
-    const std::filesystem::path& temporary, const std::filesystem::path& target,
-    PhysicalFile expected, const file_handle& candidate) {
+
+Replacement NativeOperations::replace(const folder_handle &folder,
+                                      const std::filesystem::path &temporary,
+                                      const std::filesystem::path &target, PhysicalFile expected,
+                                      const file_handle &candidate) {
     const auto destination = folder->path / target;
     Handle old;
     old.value = ::CreateFileW(destination.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-        shares, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                              shares, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (old.value == INVALID_HANDLE_VALUE) {
         const auto code = ::GetLastError();
-        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) { return Replacement::missing; }
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
+            return Replacement::missing;
+        }
         fail(IoFault::replace_name, destination, code);
     }
-    if (identify(old.value, destination) != expected) { return Replacement::changed; }
+    if (identify(old.value, destination) != expected) {
+        return Replacement::changed;
+    }
     auto owned = open_file(folder, temporary, {FileAccess::read_only});
     if (physical(owned) != physical(candidate)) {
         fail(IoFault::replace_name, folder->path / temporary, ERROR_FILE_INVALID);
     }
     Handle source;
     source.value = ::ReOpenFile(candidate->value, DELETE | FILE_READ_ATTRIBUTES, shares, 0);
-    if (source.value == INVALID_HANDLE_VALUE) { fail(IoFault::replace_name, folder->path / temporary); }
+    if (source.value == INVALID_HANDLE_VALUE) {
+        fail(IoFault::replace_name, folder->path / temporary);
+    }
     const auto filename_bytes = destination.native().size() * sizeof(wchar_t);
     const auto bytes = offsetof(FILE_RENAME_INFO, FileName) + filename_bytes + sizeof(wchar_t);
     if (bytes > std::numeric_limits<DWORD>::max()) {
         throw base::InvalidArgument(base::ArgumentFault::result_does_not_fit);
     }
-    std::vector<std::uint64_t> storage((bytes + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t), 0);
-    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
+    std::vector<std::uint64_t> storage((bytes + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t),
+                                       0);
+    auto *info = reinterpret_cast<FILE_RENAME_INFO *>(storage.data());
     // FILE_RENAME_INFORMATION_EX documents this flag; the user-mode SDK
     // omits its spelling even where FileRenameInfoEx accepts the value.
     constexpr DWORD rename_ignore_readonly_attribute = 0x00000040;
-    info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
-        | rename_ignore_readonly_attribute;
+    info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS |
+                  rename_ignore_readonly_attribute;
     info->RootDirectory = nullptr;
     info->FileNameLength = static_cast<DWORD>(filename_bytes);
     std::memcpy(info->FileName, destination.native().data(), filename_bytes);
     // The old attribute guard is never cleared. POSIX semantics retain old
     // mapped backing; unsupported filesystems refuse without a rename gap.
-    if (!::SetFileInformationByHandle(source.value, FileRenameInfoEx, info, static_cast<DWORD>(bytes))) {
+    if (!::SetFileInformationByHandle(source.value, FileRenameInfoEx, info,
+                                      static_cast<DWORD>(bytes))) {
         fail(IoFault::replace_name, destination);
     }
     return Replacement::replaced;
 }
+
 NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &) {
     return {NamespaceSyncRoute::post_name_file_required};
 }
+
 base::ByteCount NativeOperations::length(const file_handle &file) {
     LARGE_INTEGER value{};
     if (!::GetFileSizeEx(file->value, &value)) {
@@ -356,6 +408,7 @@ base::ByteCount NativeOperations::length(const file_handle &file) {
     }
     return base::ByteCount::bytes(static_cast<std::uint64_t>(value.QuadPart));
 }
+
 base::ByteCount NativeOperations::read(const file_handle &file, base::ByteOffset at,
                                        std::span<std::uint8_t> bytes) {
     std::lock_guard guard(file->position);
@@ -371,6 +424,7 @@ base::ByteCount NativeOperations::read(const file_handle &file, base::ByteOffset
     }
     return base::ByteCount::bytes(count);
 }
+
 base::ByteCount NativeOperations::write(const file_handle &file, base::ByteOffset at,
                                         base::ByteView bytes, IoFault operation) {
     std::lock_guard guard(file->position);
@@ -386,18 +440,21 @@ base::ByteCount NativeOperations::write(const file_handle &file, base::ByteOffse
     }
     return base::ByteCount::bytes(count);
 }
+
 SyncReport NativeOperations::sync_file(const file_handle &file) {
     if (!::FlushFileBuffers(file->value)) {
         fail(IoFault::sync_file, file->path);
     }
     return {SyncRoute::device_barrier};
 }
+
 void NativeOperations::truncate(const file_handle &file, base::ByteCount length) {
     FILE_END_OF_FILE_INFO info{extent(raw(length))};
     if (!::SetFileInformationByHandle(file->value, FileEndOfFileInfo, &info, sizeof(info))) {
         fail(IoFault::truncate, file->path);
     }
 }
+
 AllocationReport NativeOperations::allocate(const file_handle &file, base::ByteCount length) {
     FILE_ALLOCATION_INFO info{extent(raw(length))};
     AllocationRoute route = AllocationRoute::storage_reserved;
@@ -411,6 +468,7 @@ AllocationReport NativeOperations::allocate(const file_handle &file, base::ByteC
     truncate(file, length);
     return {route};
 }
+
 void NativeOperations::make_read_only(const file_handle &file) {
     FILE_BASIC_INFO info{};
     if (!::GetFileInformationByHandleEx(file->value, FileBasicInfo, &info, sizeof(info))) {
@@ -421,9 +479,11 @@ void NativeOperations::make_read_only(const file_handle &file) {
         fail(IoFault::make_file_read_only, file->path);
     }
 }
+
 PhysicalFile NativeOperations::physical(const file_handle &file) {
     return identify(file->value, file->path);
 }
+
 NameCount NativeOperations::names(const file_handle &file) {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!::GetFileInformationByHandle(file->value, &info)) {
@@ -431,9 +491,11 @@ NameCount NativeOperations::names(const file_handle &file) {
     }
     return base::NumberAccess::make<NameCount>(info.nNumberOfLinks);
 }
+
 bool NativeOperations::mapped(const file_handle &file) noexcept {
     return file->identity->maps.load() != 0;
 }
+
 NativeOperations::lock_handle NativeOperations::lock(const folder_handle &folder,
                                                      const std::filesystem::path &name,
                                                      LockHold hold) {
@@ -457,6 +519,7 @@ NativeOperations::lock_handle NativeOperations::lock(const folder_handle &folder
     }
     return result;
 }
+
 DowngradeReport NativeOperations::share(const lock_handle &owner) {
     OVERLAPPED position{};
     if (!::UnlockFileEx(owner->value, 0, 1, 0, &position)) {
@@ -467,12 +530,14 @@ DowngradeReport NativeOperations::share(const lock_handle &owner) {
     }
     return {DowngradeRoute::non_atomic};
 }
+
 namespace {
 struct RegionOwner {
     std::byte *reservation = nullptr;
     std::byte *view = nullptr;
     std::shared_ptr<NativeFile> file;
     std::shared_ptr<IdentityState> identity;
+
     ~RegionOwner() {
         if (view != nullptr) {
             ::UnmapViewOfFile(view);
@@ -486,6 +551,7 @@ struct RegionOwner {
     }
 };
 } // namespace
+
 NativeRegion NativeOperations::map_file(const file_handle &file, base::Alignment alignment,
                                         MappingAccess access, AddressLimit limit) {
     const auto count = length(file);
@@ -512,14 +578,17 @@ NativeRegion NativeOperations::map_file(const file_handle &file, base::Alignment
     if (!::VirtualFree(owner->reservation, size(count), MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
         fail(IoFault::map, file->path);
     }
+
     struct Tail {
         void *address;
+
         ~Tail() {
             if (address != nullptr) {
                 ::VirtualFree(address, 0, MEM_RELEASE);
             }
         }
     } tail{owner->reservation + size(count)};
+
     Handle section;
     section.value = ::CreateFileMappingW(
         file->value, nullptr, access == MappingAccess::read_only ? PAGE_READONLY : PAGE_READWRITE,
@@ -540,6 +609,7 @@ NativeRegion NativeOperations::map_file(const file_handle &file, base::Alignment
     ++owner->identity->maps;
     return {owner, owner->view, count};
 }
+
 NativeRegion NativeOperations::reserve(base::ByteCount count) {
     if (count.is_zero()) {
         throw BadMappingLength(count);
@@ -552,18 +622,21 @@ NativeRegion NativeOperations::reserve(base::ByteCount count) {
     }
     return {owner, owner->reservation, count};
 }
+
 void NativeOperations::protect(const NativeRegion &region) {
     DWORD previous = 0;
     if (!::VirtualProtect(region.address, size(region.length), PAGE_READONLY, &previous)) {
         fail(IoFault::protect_mapping, {});
     }
 }
+
 void NativeOperations::flush(const NativeRegion &region, base::ByteOffset at,
                              base::ByteCount count) {
     if (!count.is_zero() && !::FlushViewOfFile(region.address + raw(at), size(count))) {
         fail(IoFault::sync_mapping, {});
     }
 }
+
 base::Uuid NativeOperations::uuid() {
     base::Uuid::Bytes bytes{};
     const auto status = ::BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
@@ -575,9 +648,11 @@ base::Uuid NativeOperations::uuid() {
     bytes[8] = static_cast<std::uint8_t>((bytes[8] & 63) | 0x80);
     return base::Uuid::from_bytes(bytes);
 }
+
 base::Uuid NativeOperations::attempt(const folder_handle &) {
     return uuid();
 }
+
 BootIdentity NativeOperations::boot() {
     // Isolated native feasibility route; unavailable queries fail explicitly.
     using Query = LONG(NTAPI *)(ULONG, PVOID, ULONG, PULONG);
@@ -587,11 +662,13 @@ BootIdentity NativeOperations::boot() {
         fail(IoFault::boot, {}, ERROR_NOT_SUPPORTED);
     }
     const auto query = std::bit_cast<Query>(symbol);
+
     struct BootEnvironment {
         GUID identity;
         ULONG firmware;
         ULONGLONG flags;
     } info{};
+
     ULONG returned = 0;
     constexpr ULONG boot_environment_information = 90;
     const auto status = query(boot_environment_information, &info, sizeof(info), &returned);

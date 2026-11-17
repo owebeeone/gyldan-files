@@ -5,6 +5,7 @@ namespace gyldan::files {
 namespace detail {
 using NativeText = std::filesystem::path::string_type;
 using NativeChar = std::filesystem::path::value_type;
+
 inline NativeText native_ascii(std::string_view text) {
     NativeText result;
     for (const char c : text) {
@@ -12,6 +13,7 @@ inline NativeText native_ascii(std::string_view text) {
     }
     return result;
 }
+
 inline void component(const std::filesystem::path &path) {
     if (path.empty()) {
         throw InvalidName(NameFault::empty);
@@ -31,6 +33,7 @@ inline void component(const std::filesystem::path &path) {
         throw InvalidName(NameFault::not_component);
     }
 }
+
 inline int unhex(NativeChar c) noexcept {
     if (c >= static_cast<NativeChar>('0') && c <= static_cast<NativeChar>('9')) {
         return static_cast<int>(c - static_cast<NativeChar>('0'));
@@ -40,6 +43,7 @@ inline int unhex(NativeChar c) noexcept {
     }
     return -1;
 }
+
 inline std::optional<std::filesystem::path> staging_target(const std::filesystem::path &path) {
     const auto &text = path.native();
     const auto literal_prefix = native_ascii(".gyldan-tmp-v2-");
@@ -88,8 +92,10 @@ inline std::optional<std::filesystem::path> staging_target(const std::filesystem
     return decoded;
 }
 } // namespace detail
+
 class FileName {
     std::filesystem::path path_;
+
     explicit FileName(std::filesystem::path path) : path_(std::move(path)) {}
 
   public:
@@ -100,11 +106,14 @@ class FileName {
         }
         return FileName(path);
     }
+
     const std::filesystem::path &native() const noexcept {
         return path_;
     }
+
     friend bool operator==(const FileName &, const FileName &) noexcept = default;
 };
+
 class FolderPath {
     std::filesystem::path path_;
 
@@ -114,14 +123,18 @@ class FolderPath {
         value.path_ = std::move(path);
         return value;
     }
+
     const std::filesystem::path &native() const noexcept {
         return path_;
     }
+
     friend bool operator==(const FolderPath &, const FolderPath &) noexcept = default;
 };
+
 class TemporaryName {
     friend struct detail::NameAccess;
     std::filesystem::path path_;
+
     explicit TemporaryName(std::filesystem::path path) : path_(std::move(path)) {}
 
   public:
@@ -129,15 +142,18 @@ class TemporaryName {
         return path_;
     }
 };
+
 struct Leftover {
     TemporaryName temporary;
     FileName made_for;
 };
+
 namespace detail {
 struct NameAccess {
     static TemporaryName temporary(std::filesystem::path path) {
         return TemporaryName(std::move(path));
     }
+
     static TemporaryName create(const FileName &target, const base::Uuid &attempt) {
         NativeText text = native_ascii(".gyldan-tmp-v2-");
         constexpr char hex[] = "0123456789abcdef";

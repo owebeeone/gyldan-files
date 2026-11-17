@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <gyldan/files/files.h>
+
 TEST(NativeDirectory, MissingDurabilityRouteIsNeverReportedAsSuccess) {
     namespace f = gyldan::files;
     const auto path = std::filesystem::temp_directory_path() / f::SystemUuidSource{}.next().text();

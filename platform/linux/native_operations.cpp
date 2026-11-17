@@ -16,6 +16,7 @@ SyncReport NativeOperations::sync_file(const file_handle &file) {
     }
     return {SyncRoute::device_barrier};
 }
+
 NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &folder) {
     int result;
     do {
@@ -26,6 +27,7 @@ NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &folder) {
     }
     return {NamespaceSyncRoute::directory_barrier};
 }
+
 AllocationReport NativeOperations::allocate(const file_handle &file, base::ByteCount count) {
     if (count.is_zero()) {
         return {AllocationRoute::storage_reserved};
@@ -43,6 +45,7 @@ AllocationReport NativeOperations::allocate(const file_handle &file, base::ByteC
     }
     return {AllocationRoute::storage_reserved};
 }
+
 Creation NativeOperations::publish(const folder_handle &folder,
                                    const std::filesystem::path &temporary,
                                    const std::filesystem::path &name) {
@@ -55,6 +58,7 @@ Creation NativeOperations::publish(const folder_handle &folder,
     }
     native_error(IoFault::publish_name, folder->path / name);
 }
+
 BootIdentity NativeOperations::boot() {
     std::ifstream input("/proc/sys/kernel/random/boot_id");
     std::string value;
@@ -63,6 +67,7 @@ BootIdentity NativeOperations::boot() {
     }
     return BootIdentity::from_bytes(base::view_of(value));
 }
+
 base::Uuid NativeOperations::uuid() {
     base::Uuid::Bytes bytes{};
     std::size_t done = 0;

@@ -3,6 +3,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 namespace f = gyldan::files;
+
 TEST(NativeFork, ChildAndGrandchildCannotKeepOrUnlockParentHold) {
     f::DiskFolders folders;
     auto path = std::filesystem::temp_directory_path() / f::SystemUuidSource{}.next().text();
@@ -11,7 +12,7 @@ TEST(NativeFork, ChildAndGrandchildCannotKeepOrUnlockParentHold) {
     f::DiskLock::name_type key(folder, name);
     f::DiskLock owner(key);
     const auto data = f::FileName::from_native("pinned-data");
-    folder.create(data, [](auto& file) { file.append(gyldan::base::view_of("parent")); });
+    folder.create(data, [](auto &file) { file.append(gyldan::base::view_of("parent")); });
     auto file = folder.open(data);
     auto pinned = file.pin();
     const auto parent = f::SystemProcess::current();
@@ -21,10 +22,22 @@ TEST(NativeFork, ChildAndGrandchildCannotKeepOrUnlockParentHold) {
         if (owner.status() != f::LockStatus::inherited || f::SystemProcess::current() == parent) {
             ::_exit(10);
         }
-        try { static_cast<void>(file.pin()); ::_exit(16); }
-        catch (const f::InvalidFileUse& error) { if (error.fault() != f::FileUseFault::inherited) { ::_exit(17); } }
-        try { static_cast<void>(pinned.length()); ::_exit(18); }
-        catch (const f::InvalidFileUse& error) { if (error.fault() != f::FileUseFault::inherited) { ::_exit(19); } }
+        try {
+            static_cast<void>(file.pin());
+            ::_exit(16);
+        } catch (const f::InvalidFileUse &error) {
+            if (error.fault() != f::FileUseFault::inherited) {
+                ::_exit(17);
+            }
+        }
+        try {
+            static_cast<void>(pinned.length());
+            ::_exit(18);
+        } catch (const f::InvalidFileUse &error) {
+            if (error.fault() != f::FileUseFault::inherited) {
+                ::_exit(19);
+            }
+        }
         owner.release();
         try {
             f::DiskLock rival(key);

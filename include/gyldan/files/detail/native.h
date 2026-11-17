@@ -1,15 +1,18 @@
 #pragma once
 #include <gyldan/files/basic_folder.h>
 #include <memory>
+
 namespace gyldan::files::detail {
 struct NativeFile;
 struct NativeFolder;
 struct NativeLock;
+
 struct NativeRegion {
     std::shared_ptr<void> owner;
     std::byte *address = nullptr;
     base::ByteCount length = base::ByteCount::zero();
 };
+
 struct NativeOperations {
     static constexpr bool copyable = false;
     static constexpr DowngradeRoute downgrade_route = DowngradeRoute::non_atomic;
@@ -17,15 +20,17 @@ struct NativeOperations {
     using file_handle = std::shared_ptr<NativeFile>;
     using folder_handle = std::shared_ptr<NativeFolder>;
     using lock_handle = std::shared_ptr<NativeLock>;
+
     struct environment {
         static environment make() {
             return {};
         }
     };
+
     static ProcessIdentity process();
     static std::uint64_t process_number() noexcept;
-    static file_handle open_append(const std::filesystem::path&);
-    static base::ByteCount append_once(const file_handle&, base::ByteView);
+    static file_handle open_append(const std::filesystem::path &);
+    static base::ByteCount append_once(const file_handle &, base::ByteView);
     static base::Uuid attempt(const folder_handle &);
     static base::Uuid uuid();
     static BootIdentity boot();
@@ -38,8 +43,8 @@ struct NativeOperations {
     static file_handle create_file(const folder_handle &, const std::filesystem::path &);
     static Creation publish(const folder_handle &, const std::filesystem::path &,
                             const std::filesystem::path &);
-    static Replacement replace(const folder_handle&, const std::filesystem::path&,
-                               const std::filesystem::path&, PhysicalFile, const file_handle&);
+    static Replacement replace(const folder_handle &, const std::filesystem::path &,
+                               const std::filesystem::path &, PhysicalFile, const file_handle &);
     static Removal remove(const folder_handle &, const std::filesystem::path &);
     static NamespaceSyncReport sync_folder(const folder_handle &);
     static base::ByteCount length(const file_handle &);
