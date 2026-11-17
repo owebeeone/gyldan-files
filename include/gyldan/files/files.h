@@ -299,6 +299,10 @@ concept FileLock = std::constructible_from<L, const typename L::name_type &> && 
     { lock.hold() } -> std::same_as<LockHold>;
     { lock.make_shared() } -> std::same_as<DowngradeReport>;
 };
+template<class F>
+concept PinnableFile = File<F> && requires(const F& file) {
+    { file.pin() } -> std::same_as<F>;
+};
 template <class D>
 concept Folder = File<typename D::file> && FileLock<typename D::lock> &&
                  requires(D &folder, const D &reader, FileName name, TemporaryName temporary) {
@@ -320,5 +324,9 @@ concept Folders = Folder<typename F::folder> && requires(F &folders, FolderPath 
 template<class D>
 concept ReplaceableFolder = Folder<D> && requires(D& folder, FileName name, PhysicalFile expected) {
     { folder.replace(name, expected, [](typename D::file&) {}) } -> std::same_as<ReplacementReport>;
+};
+template<class D>
+concept TemporaryFolder = Folder<D> && requires(D& folder, FileName target) {
+    { folder.with_temporary_file(target, [](typename D::file&) {}) } -> std::same_as<void>;
 };
 } // namespace gyldan::files

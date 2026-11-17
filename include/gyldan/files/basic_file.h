@@ -27,6 +27,8 @@ template <class Ops> class BasicFile {
 
   private:
     std::shared_ptr<State> state_;
+    struct StatePin {};
+    BasicFile(std::shared_ptr<State> state, StatePin) noexcept : state_(std::move(state)) {}
     explicit BasicFile(typename Ops::file_handle native, IoSubject subject, FileAccess access)
         : state_(std::make_shared<State>(std::move(native), std::move(subject), access)) {}
     State &checked() const {
@@ -48,6 +50,10 @@ template <class Ops> class BasicFile {
     }
 
   public:
+    BasicFile pin() const {
+        static_cast<void>(checked());
+        return BasicFile(state_, StatePin{});
+    }
     BasicFile(BasicFile &&) noexcept = default;
     BasicFile &operator=(BasicFile &&) noexcept = default;
     BasicFile(const BasicFile &)

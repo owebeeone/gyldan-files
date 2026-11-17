@@ -434,6 +434,23 @@ struct ReplacementReport {
     Replacement outcome;
     std::optional<PhysicalFile> installed;
 };
+struct TemporaryFileObservation {
+    IoSubject attempted;
+    std::optional<PhysicalFile> attempted_identity;
+    EntryObservation temporary;
+};
+class TemporaryFileFailed : public std::runtime_error {
+    std::exception_ptr primary_;
+    std::vector<IoFailure> failures_;
+    TemporaryFileObservation observed_;
+public:
+    TemporaryFileFailed(std::exception_ptr primary, std::vector<IoFailure> failures, TemporaryFileObservation observed)
+        : std::runtime_error("temporary file operation failed"), primary_(std::move(primary)),
+          failures_(std::move(failures)), observed_(std::move(observed)) {}
+    std::exception_ptr primary() const noexcept { return primary_; }
+    std::span<const IoFailure> cleanup_failures() const noexcept { return failures_; }
+    const TemporaryFileObservation& observation() const noexcept { return observed_; }
+};
 struct ReplacementObservation {
     IoSubject attempted;
     PhysicalFile expected;

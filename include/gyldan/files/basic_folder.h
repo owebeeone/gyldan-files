@@ -59,6 +59,61 @@ template <class Ops> class BasicFolder {
     PhysicalFile physical(const TemporaryName &name) const {
         return Ops::physical(Ops::open_file(native_, name.native(), {FileAccess::read_only}));
     }
+    template<class Prepare>
+        requires std::invocable<Prepare&, file&>
+            && (!std::is_reference_v<std::invoke_result_t<Prepare&, file&>>)
+            && (std::is_void_v<std::invoke_result_t<Prepare&, file&>>
+                || std::move_constructible<std::invoke_result_t<Prepare&, file&>>)
+    std::invoke_result_t<Prepare&, file&> with_temporary_file(const FileName& target, Prepare&& prepare) {
+        auto temporary = detail::NameAccess::create(target, Ops::attempt(native_));
+        auto candidate = file(Ops::create_file(native_, temporary.native()),
+                              Ops::subject(native_, temporary.native()), FileAccess::read_write);
+        std::optional<PhysicalFile> identity;
+        std::optional<typename Ops::file_handle> ownership;
+        bool cleanup_attempted = false;
+        const auto unlink_owned = [&] {
+            cleanup_attempted = true;
+            const auto observed = observe(temporary.native());
+            if (observed.presence == EntryPresence::absent) { return; }
+            if (!identity || observed.presence != EntryPresence::present || observed.observed_identity != identity) {
+                throw IoError(IoFault::remove, std::make_error_code(std::errc::state_not_recoverable),
+                              Ops::subject(native_, temporary.native()));
+            }
+            Ops::remove(native_, temporary.native());
+        };
+        try {
+            identity = candidate.physical();
+            ownership.emplace(Ops::open_file(native_, temporary.native(), {FileAccess::read_only}));
+            if (Ops::physical(*ownership) != identity) {
+                throw IoError(IoFault::open_file, std::make_error_code(std::errc::state_not_recoverable),
+                              Ops::subject(native_, temporary.native()));
+            }
+            // The callback may move candidate into its result. Cleanup uses
+            // its own physical pin and identity, never the moved-from handle.
+            if constexpr (std::is_void_v<std::invoke_result_t<Prepare&, file&>>) {
+                std::invoke(prepare, candidate);
+                unlink_owned();
+            } else {
+                auto result = std::invoke(prepare, candidate);
+                unlink_owned();
+                return result;
+            }
+        } catch (...) {
+            const auto primary = std::current_exception();
+            std::vector<IoFailure> cleanup;
+            if (!cleanup_attempted) {
+                try { unlink_owned(); }
+                catch (const IoError& error) { cleanup.push_back(error.failure()); }
+                catch (const CleanupFailed& error) {
+                    try { std::rethrow_exception(error.primary()); }
+                    catch (const IoError& first) { cleanup.push_back(first.failure()); }
+                    for (const auto& failure : error.cleanup_failures()) { cleanup.push_back(failure); }
+                }
+            }
+            throw TemporaryFileFailed(primary, std::move(cleanup),
+                {Ops::subject(native_, temporary.native()), identity, observe(temporary.native())});
+        }
+    }
     template <class Prepare>
         requires std::same_as<std::invoke_result_t<Prepare &, file &>, void>
     Creation create(const FileName &name, Prepare &&prepare) {

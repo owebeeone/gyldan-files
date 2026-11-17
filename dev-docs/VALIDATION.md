@@ -141,3 +141,33 @@ choices. Source rules, isolated headers and source/install consumers pass too.
 The new replacement route has not yet been revalidated on ReFS, Windows 10,
 macOS or Raspberry Pi. These local results do not extend the earlier GCI
 matrix above. See [the replacement contract](STAGED_REPLACEMENT_API.md).
+
+## Private temporary-file extension, 17 November 2026
+
+The complete **63/63** checks pass on Windows 11 x64 NTFS with MSVC 19.44
+Debug (`build/replacement-agent`) and WSL x86_64 with GCC 14.3 Debug
+(`build/replacement-agent-wsl`). New Memory/native fixtures return moved file
+ownership after unlink, retain pins after callback failure, preserve original
+callback and cleanup errors with exact leftover identity, and leave an existing
+target untouched. Actual native writable mappings survive unlink, remain
+readable/writable, and can become read-only afterward. A foreign physical file
+substituted under the staging name is retained; Files holds an independent old
+physical pin even when the callback moves and closes its own handle.
+
+This operation adds no publication or namespace-durability promise. The runs
+include isolated headers, source rules and source/install consumers. The new
+temporary route still needs the remaining native GCI environments; these local
+results do not extend the earlier matrix.
+
+## Explicit file pins, 17 November 2026
+
+The complete **67/67** checks pass on Windows 11 x64 NTFS with MSVC 19.44
+Release, warnings treated as errors (`build/replacement-agent`), and WSL
+x86_64 with GCC 14.3 Debug. Native and Memory fixtures prove that a pin
+retains the same open state after the original is moved or closed, preserves
+read-only access, and shares sync-failure poisoning while a fresh open remains
+independent. The POSIX helper also checks inherited pin creation and access
+refusal before native work. Source rules, isolated headers and source/install
+consumers pass. These results cover the new pin, temporary and replacement
+interfaces on those hosts; the remaining GCI environments and Windows durable
+recursive directory-creation limitation remain as recorded above.

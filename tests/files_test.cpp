@@ -3,6 +3,7 @@
 #include <atomic>
 #include <barrier>
 #include <fstream>
+#include <functional>
 #include <gtest/gtest.h>
 #include <gyldan/files/files.h>
 #include <thread>
@@ -95,6 +96,27 @@ TYPED_TEST(FileContract, ReadWriteCutbackAndIdentity) {
     EXPECT_EQ(reopened.read(Offset::zero(), Count::bytes(99)), bytes("abX!"));
     EXPECT_TRUE(reopened.names().is_one());
 }
+TYPED_TEST(FileContract, ExplicitFilePinRetainsCheckedModeAndPhysicalBacking) {
+    using File = typename std::remove_reference_t<decltype(this->folder)>::file;
+    std::optional<File> pinned;
+    std::optional<f::PhysicalFile> expected;
+    {
+        auto file = this->create("pinned");
+        expected = file.physical();
+        pinned.emplace(file.pin());
+        auto moved = std::move(file);
+        EXPECT_EQ(moved.physical(), expected);
+        EXPECT_THROW(file.pin(), f::InvalidFileUse);
+    }
+    ASSERT_TRUE(pinned);
+    EXPECT_EQ(pinned->physical(), expected);
+    EXPECT_EQ(pinned->read(Offset::zero(), Count::bytes(6)), bytes("pinned"));
+    pinned->write_at(Offset::zero(), b::view_of("P"));
+    auto readonly = this->folder.open(name("data"), {f::FileAccess::read_only});
+    auto retained_readonly = readonly.pin();
+    EXPECT_THROW(retained_readonly.append(b::view_of("no")), f::InvalidFileUse);
+    EXPECT_EQ(retained_readonly.read(Offset::zero(), Count::bytes(6)), bytes("Pinned"));
+}
 TYPED_TEST(FileContract, AllocationIsZeroReadableAndNeverShrinks) {
     auto file = this->create("hi");
     file.allocate(Count::kibibytes(128));
@@ -133,6 +155,56 @@ TYPED_TEST(FileContract, AtomicReplacementPreservesOldBackingAndRefusesWrongTarg
     EXPECT_EQ(this->folder.replace(name("absent"), old_id, [&](auto&) { invoked = true; }).outcome,
               f::Replacement::missing);
     EXPECT_FALSE(invoked);
+    EXPECT_TRUE(this->folder.leftovers().empty());
+}
+TYPED_TEST(FileContract, TemporaryFileUnlinksOnlyItsOwnNameAndReturnsAMovedFile) {
+    auto original = this->create("unchanged target");
+    const auto expected = original.physical();
+    auto retained = this->folder.with_temporary_file(name("data"), [](auto& candidate) {
+        candidate.append(b::view_of("private bytes"));
+        return std::move(candidate);
+    });
+    EXPECT_NE(retained.physical(), expected);
+    EXPECT_EQ(retained.names(), f::NameCount::none());
+    EXPECT_EQ(retained.read(Offset::zero(), Count::bytes(13)), bytes("private bytes"));
+    retained.write_at(Offset::zero(), b::view_of("P"));
+    EXPECT_EQ(this->folder.physical(name("data")), expected);
+    EXPECT_EQ(original.read(Offset::zero(), Count::bytes(16)), bytes("unchanged target"));
+    EXPECT_TRUE(this->folder.leftovers().empty());
+    EXPECT_EQ(this->folder.entries(), std::vector{name("data")});
+    bool invoked = false;
+    this->folder.with_temporary_file(name("absent-target"), [&](auto& candidate) {
+        invoked = true;
+        candidate.append(b::view_of("discarded"));
+    });
+    EXPECT_TRUE(invoked);
+    EXPECT_TRUE(this->folder.leftovers().empty());
+    EXPECT_EQ(this->folder.entries(), std::vector{name("data")});
+}
+TYPED_TEST(FileContract, TemporaryCallbackFailurePreservesCauseAndUnlinksRetainedBacking) {
+    using File = typename std::remove_reference_t<decltype(this->folder)>::file;
+    std::optional<File> retained;
+    const std::function<void()> interrupt = [] { throw std::runtime_error("exact temporary callback refusal"); };
+    try {
+        this->folder.with_temporary_file(name("unused"), [&](auto& candidate) {
+            candidate.append(b::view_of("retained after failure"));
+            retained.emplace(std::move(candidate));
+            interrupt();
+        });
+        FAIL();
+    } catch (const f::TemporaryFileFailed& error) {
+        try { std::rethrow_exception(error.primary()); }
+        catch (const std::runtime_error& cause) { EXPECT_STREQ(cause.what(), "exact temporary callback refusal"); }
+        EXPECT_TRUE(error.cleanup_failures().empty());
+        EXPECT_EQ(error.observation().temporary.presence, f::EntryPresence::absent);
+        EXPECT_EQ(error.observation().temporary.durability, f::EntryDurability::unknown);
+        ASSERT_TRUE(retained);
+        EXPECT_EQ(error.observation().attempted_identity, retained->physical());
+    }
+    ASSERT_TRUE(retained);
+    EXPECT_EQ(retained->names(), f::NameCount::none());
+    EXPECT_EQ(retained->read(Offset::zero(), Count::bytes(22)), bytes("retained after failure"));
+    EXPECT_TRUE(this->folder.entries().empty());
     EXPECT_TRUE(this->folder.leftovers().empty());
 }
 TYPED_TEST(FileContract, ReplacementRechecksIdentityAfterPreparationAndKeepsForeignTarget) {
@@ -327,6 +399,21 @@ TEST(Memory, PartialWritesAndCrashAlternativesAreOwnedAndNotAtomic) {
     EXPECT_EQ(b::Bytes(image.bytes(file.physical()).begin(), image.bytes(file.physical()).end()),
               bytes("aXcd"));
 }
+TEST(Memory, ExplicitPinsShareSyncPoisonWithoutPoisoningFreshOpens) {
+    f::MemoryFolders folders;
+    auto folder = folders.make(f::FolderPath::from_native("pin-poison"));
+    folder.create(name("data"), [](auto& file) { file.append(b::view_of("value")); });
+    auto file = folder.open(name("data"));
+    auto pinned = file.pin();
+    file.fail_syncs();
+    EXPECT_THROW(file.sync(), f::IoError);
+    file.heal();
+    EXPECT_THROW(pinned.append(b::view_of("x")), f::InvalidFileUse);
+    EXPECT_THROW(pinned.sync(), f::InvalidFileUse);
+    EXPECT_EQ(pinned.read(Offset::zero(), Count::bytes(5)), bytes("value"));
+    auto fresh = folder.open(name("data"));
+    EXPECT_NO_THROW(fresh.sync());
+}
 TEST(Memory, AppendFaultAllocationAndMetadataFailures) {
     auto file = f::MemoryFile::holding(bytes("ab"));
     file.fail_appends_beyond(Count::bytes(4));
@@ -418,6 +505,43 @@ TEST(Memory, ReplacementPreparationAndCandidateSyncNeverChangeTarget) {
     }
     EXPECT_EQ(folder.physical(name("target")), prior);
     EXPECT_TRUE(folder.leftovers().empty());
+}
+TEST(Memory, TemporaryUnlinkFailureRetainsPrimaryCleanupAndPhysicalLeftover) {
+    f::MemoryFolders folders;
+    auto folder = folders.make(f::FolderPath::from_native("/temporary/cleanup"));
+    folder.create(name("target"), [](auto& file) { file.append(b::view_of("unchanged")); });
+    const auto expected = folder.physical(name("target"));
+    folder.faults().fail_on(f::IoFault::remove, f::FailureOrdinal::at(1), std::make_error_code(std::errc::permission_denied));
+    const std::function<void()> interrupt = [] { throw std::runtime_error("exact callback failure"); };
+    try {
+        folder.with_temporary_file(name("target"), [&](auto& file) {
+            file.append(b::view_of("private"));
+            interrupt();
+        });
+        FAIL();
+    } catch (const f::TemporaryFileFailed& error) {
+        try { std::rethrow_exception(error.primary()); }
+        catch (const std::runtime_error& primary) { EXPECT_STREQ(primary.what(), "exact callback failure"); }
+        ASSERT_EQ(error.cleanup_failures().size(), 1U);
+        EXPECT_EQ(error.cleanup_failures().front().fault(), f::IoFault::remove);
+        EXPECT_EQ(error.observation().temporary.presence, f::EntryPresence::present);
+        EXPECT_EQ(error.observation().temporary.observed_identity, error.observation().attempted_identity);
+        const auto leftovers = folder.leftovers();
+        ASSERT_EQ(leftovers.size(), 1U);
+        EXPECT_EQ(folder.physical(leftovers.front().temporary), error.observation().attempted_identity);
+    }
+    EXPECT_EQ(folder.physical(name("target")), expected);
+    folder.heal();
+    for (const auto& leftover : folder.leftovers()) { folder.remove(leftover.temporary); }
+    folder.faults().fail_on(f::IoFault::remove, f::FailureOrdinal::at(1), std::make_error_code(std::errc::io_error));
+    try { folder.with_temporary_file(name("target"), [](auto&) { return std::make_unique<int>(7); }); FAIL(); }
+    catch (const f::TemporaryFileFailed& error) {
+        try { std::rethrow_exception(error.primary()); }
+        catch (const f::IoError& primary) { EXPECT_EQ(primary.fault(), f::IoFault::remove); }
+        EXPECT_TRUE(error.cleanup_failures().empty());
+        EXPECT_EQ(error.observation().temporary.presence, f::EntryPresence::present);
+    }
+    EXPECT_EQ(folder.physical(name("target")), expected);
 }
 TEST(Memory, AtomicReplacementCrashChoicesKeepOldOrNewPhysicalBinding) {
     f::MemoryFolders folders;
@@ -589,6 +713,57 @@ static_assert(f::Folders<f::MemoryFolders> && f::Folders<f::DiskFolders>);
 static_assert(!std::copy_constructible<f::DiskFile> && std::copy_constructible<f::MemoryFile>);
 
 class Native : public FileContract<DiskWorld> {};
+TEST_F(Native, TemporaryFileUnlinksWhileWritableMappingAndMovedFileStayPinned) {
+    auto original = create("original");
+    const auto expected = original.physical();
+    struct Image { f::DiskFile file; f::Mapping mapping; };
+    auto image = folder.with_temporary_file(name("data"), [](auto& file) {
+        file.allocate(Count::kibibytes(64));
+        file.write_at(Offset::zero(), b::view_of("private"));
+        auto mapping = f::Mapping::map(file, b::Alignment::bytes(65536), f::MappingAccess::read_write);
+        return Image{std::move(file), std::move(mapping)};
+    });
+    EXPECT_EQ(image.file.names(), f::NameCount::none());
+    EXPECT_EQ(image.mapping.base()[0], std::byte{'p'});
+    image.mapping.base()[0] = std::byte{'P'};
+    EXPECT_EQ(image.file.read(Offset::zero(), Count::bytes(7)), bytes("Private"));
+    image.mapping.make_read_only();
+    EXPECT_EQ(image.mapping.access(), f::MappingAccess::read_only);
+    EXPECT_EQ(folder.physical(name("data")), expected);
+    EXPECT_EQ(original.read(Offset::zero(), Count::bytes(8)), bytes("original"));
+    EXPECT_TRUE(folder.leftovers().empty());
+}
+TEST_F(Native, TemporaryCleanupNeverUnlinksAReplacedForeignPhysicalFile) {
+    auto original = create("original");
+    folder.create(name("foreign"), [](auto& file) { file.append(b::view_of("foreign")); });
+    const auto foreign = folder.physical(name("foreign"));
+    try {
+        folder.with_temporary_file(name("data"), [&](auto& file) {
+            file.append(b::view_of("private"));
+            const auto temporary = folder.leftovers().front().temporary;
+            {
+                auto consumed = std::move(file);
+                EXPECT_NE(consumed.physical(), foreign);
+                folder.remove(temporary);
+            }
+            std::filesystem::create_hard_link(root / name("foreign").native(), root / temporary.native());
+        });
+        FAIL();
+    } catch (const f::TemporaryFileFailed& error) {
+        try { std::rethrow_exception(error.primary()); }
+        catch (const f::IoError& cause) {
+            EXPECT_EQ(cause.fault(), f::IoFault::remove);
+            EXPECT_EQ(cause.code(), std::errc::state_not_recoverable);
+        }
+        EXPECT_NE(error.observation().attempted_identity, foreign);
+        EXPECT_EQ(error.observation().temporary.observed_identity, foreign);
+        EXPECT_EQ(error.observation().temporary.presence, f::EntryPresence::present);
+    }
+    const auto leftovers = folder.leftovers();
+    ASSERT_EQ(leftovers.size(), 1U);
+    EXPECT_EQ(folder.physical(leftovers.front().temporary), foreign);
+    EXPECT_EQ(original.read(Offset::zero(), Count::bytes(8)), bytes("original"));
+}
 TEST_F(Native, AtomicReplacementRetainsAReadOnlyMappedOldFile) {
     auto old = create();
     old.allocate(Count::kibibytes(64));
@@ -735,6 +910,22 @@ struct ScriptedNative : f::detail::NativeOperations {
         f::detail::NativeOperations::flush(region, from, count);
     }
 };
+TEST_F(Native, ExplicitNativeFilePinSharesSyncPoisonAndKeepsReads) {
+    f::BasicFolders<ScriptedNative> directories;
+    auto directory = directories.open(f::FolderPath::from_native(root));
+    ScriptedNative::faults.heal();
+    directory.create(name("native-pin"), [](auto& file) { file.append(b::view_of("value")); });
+    auto file = directory.open(name("native-pin"));
+    auto pinned = file.pin();
+    ScriptedNative::faults.fail_on(f::IoFault::sync_file, f::FailureOrdinal::at(1), std::make_error_code(std::errc::io_error));
+    EXPECT_THROW(file.sync(), f::IoError);
+    ScriptedNative::faults.heal();
+    EXPECT_THROW(pinned.append(b::view_of("x")), f::InvalidFileUse);
+    EXPECT_THROW(pinned.sync(), f::InvalidFileUse);
+    EXPECT_EQ(pinned.read(Offset::zero(), Count::bytes(5)), bytes("value"));
+    auto fresh = directory.open(name("native-pin"));
+    EXPECT_NO_THROW(fresh.sync());
+}
 TEST_F(Native, ReplacementBarrierFailureNeverDeletesInstalledName) {
     struct Heal { ~Heal() { ScriptedNative::faults.heal(); } } heal;
     f::BasicFolders<ScriptedNative> scripted;

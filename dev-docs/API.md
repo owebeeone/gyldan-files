@@ -141,6 +141,7 @@ struct OpenOptions {
 };
 
 // DiskFile and MemoryFile expose these signatures:
+file pin() const;
 base::ByteCount length() const;
 base::Bytes read(base::ByteOffset at, base::ByteCount count) const;
 void append(base::ByteView bytes);
@@ -159,6 +160,14 @@ explicit closed source. MemoryFile copies share one per-open handle state and
 backing bytes; a new folder.open creates independent per-open state over the
 same backing. Destructors close without throwing and do not imply durability.
 No public constructor publishes an empty file under its final name: use Folder.
+
+`pin()` first checks the existing process and open state, then returns an owning
+file sharing that same per-open state. It neither reopens nor duplicates the OS
+handle and does not allocate a new State. Access mode, process identity and
+sync poisoning are shared. Closing/moving the original leaves the pin alive;
+a fresh Folder::open still has independent health. Native copy construction
+remains deleted. `PinnableFile<F>` names this optional capability without
+strengthening the base File concept used by older test collaborators.
 
 Read validates arithmetic before I/O and returns fewer bytes only at EOF.
 Append and bounded write finish short/interrupted operations as appropriate;
@@ -205,6 +214,8 @@ file open(const TemporaryName&);                    // read-only inspection
 PhysicalFile physical(const TemporaryName&) const; // metadata query
 template<class Prepare> requires std::same_as<std::invoke_result_t<Prepare&, file&>, void>
 Creation create(const FileName&, Prepare&&);
+template<class Prepare>
+std::invoke_result_t<Prepare&, file&> with_temporary_file(const FileName& target, Prepare&&);
 Removal remove(const FileName&);
 Removal remove(const TemporaryName&);
 NamespaceSyncReport sync();
@@ -579,6 +590,31 @@ and entries(FolderPath) for oracle checks. Pending disjoint ranges can persist
 out of order; successful barriers constrain all covered choices. CallTrace is
 an owned sequence of typed operation/effect records, not an OS log parser.
 Inspection is quiescent; memory lock arbitration itself is thread-safe.
+
+### Private temporary files
+
+`with_temporary_file(target, callback)` uses the existing owned staging-name
+grammar; `target` is only a naming hint. It never publishes a final name or
+changes an existing target. The callback receives a writable file and may
+return a move-only value retaining that file and a mapping, or return void.
+Reference results are rejected because the callback argument is temporary.
+After callback completion, Files removes only the staging name whose physical
+identity matches the capture taken before the callback. The callback may move
+the file; cleanup does not access the moved-from handle. Retained file/mapping
+pins remain usable after unlink. Files also keeps its own independent read-only
+physical pin through cleanup, even if the callback moves and closes its file;
+native identity reuse cannot make a foreign replacement appear owned.
+No file sync or namespace durability barrier
+is implied for this private intermediate.
+
+`TemporaryFileFailed` retains `primary()`, `cleanup_failures()` and
+`observation()`. The observation carries the attempted temporary subject,
+captured physical identity and current name presence/identity with unknown
+durability. Callback errors retain their exact exception. Cleanup errors never
+delete a foreign physical file substituted under the staging name. A failed
+unlink can leave a recognizable leftover for explicit administration.
+`TemporaryFolder<D>` is the optional capability concept; the base Folder
+contract remains usable by bindings that do not supply this operation.
 
 ## 9. Native policy and package contract
 

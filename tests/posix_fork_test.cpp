@@ -10,6 +10,10 @@ TEST(NativeFork, ChildAndGrandchildCannotKeepOrUnlockParentHold) {
     auto name = f::FileName::from_native("lock");
     f::DiskLock::name_type key(folder, name);
     f::DiskLock owner(key);
+    const auto data = f::FileName::from_native("pinned-data");
+    folder.create(data, [](auto& file) { file.append(gyldan::base::view_of("parent")); });
+    auto file = folder.open(data);
+    auto pinned = file.pin();
     const auto parent = f::SystemProcess::current();
     const auto pid = ::fork();
     ASSERT_GE(pid, 0);
@@ -17,6 +21,10 @@ TEST(NativeFork, ChildAndGrandchildCannotKeepOrUnlockParentHold) {
         if (owner.status() != f::LockStatus::inherited || f::SystemProcess::current() == parent) {
             ::_exit(10);
         }
+        try { static_cast<void>(file.pin()); ::_exit(16); }
+        catch (const f::InvalidFileUse& error) { if (error.fault() != f::FileUseFault::inherited) { ::_exit(17); } }
+        try { static_cast<void>(pinned.length()); ::_exit(18); }
+        catch (const f::InvalidFileUse& error) { if (error.fault() != f::FileUseFault::inherited) { ::_exit(19); } }
         owner.release();
         try {
             f::DiskLock rival(key);
@@ -47,6 +55,7 @@ TEST(NativeFork, ChildAndGrandchildCannotKeepOrUnlockParentHold) {
     owner.release();
     EXPECT_NO_THROW(f::DiskLock{key});
     folder.remove(name);
+    folder.remove(data);
     std::error_code error;
     std::filesystem::remove_all(path, error);
 }
