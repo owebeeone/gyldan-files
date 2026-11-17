@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <winternl.h>
 #include <bcrypt.h>
 #include <bit>
 #include <cstring>
@@ -33,9 +34,10 @@ class NtStatusCategory final : public std::error_category {
 
 const NtStatusCategory ntstatus_category;
 
-[[noreturn]] void native_status(IoFault operation, LONG status) {
+[[noreturn]] void native_status(IoFault operation, LONG status,
+                                const std::filesystem::path &path = {}) {
     throw IoError(operation, std::error_code(static_cast<int>(status), ntstatus_category),
-                  native_subject(operation, {}));
+                  native_subject(operation, path));
 }
 
 struct Handle {
@@ -180,18 +182,28 @@ NativeOperations::folder_handle NativeOperations::open_folder(const environment 
         }
         fail(IoFault::open_folder, path, code);
     }
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    if (!::GetFileInformationByHandleEx(result->value, FileAttributeTagInfo, &attributes,
+                                        sizeof(attributes))) {
+        fail(IoFault::open_folder, path);
+    }
+    if ((attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        fail(IoFault::open_folder, path, ERROR_DIRECTORY);
+    }
     return result;
 }
 
 Creation NativeOperations::mkdir(const environment &, const std::filesystem::path &path) {
-    if (::CreateDirectoryW(path.c_str(), nullptr)) {
+    if (::CreateDirectoryW(extended_path(path).c_str(), nullptr)) {
         return Creation::created;
     }
-    if (::GetLastError() == ERROR_ALREADY_EXISTS) {
-        auto folder = open_folder({}, path);
+    const auto code = ::GetLastError();
+    if (code == ERROR_ALREADY_EXISTS) {
+        // Existing ancestors need not grant list access. The next mkdir or
+        // final open_folder still refuses a non-directory component.
         return Creation::name_taken;
     }
-    fail(IoFault::make_folder, path);
+    fail(IoFault::make_folder, path, code);
 }
 
 IoSubject NativeOperations::subject(const folder_handle &folder,
@@ -399,6 +411,81 @@ Replacement NativeOperations::replace(const folder_handle &folder,
 
 NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &) {
     return {NamespaceSyncRoute::post_name_file_required};
+}
+
+NamespaceSyncReport NativeOperations::sync_directory(const folder_handle &folder) {
+    std::array<wchar_t, 64> filesystem{};
+    if (!::GetVolumeInformationByHandleW(folder->value, nullptr, 0, nullptr, nullptr, nullptr,
+                                         filesystem.data(),
+                                         static_cast<DWORD>(filesystem.size()))) {
+        fail(IoFault::sync_folder, folder->path);
+    }
+    if (std::wstring_view(filesystem.data()) != L"NTFS") {
+        return {NamespaceSyncRoute::post_name_file_required};
+    }
+
+    // A remote share can report NTFS as its server filesystem. Qualify the
+    // opened directory's device, without resolving its path a second time.
+    struct DeviceInformation {
+        ULONG type;
+        ULONG characteristics;
+    };
+
+    using QueryVolume = LONG(NTAPI *)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
+    const auto query = reinterpret_cast<QueryVolume>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtQueryVolumeInformationFile"));
+    if (!query) {
+        return {NamespaceSyncRoute::post_name_file_required};
+    }
+    constexpr ULONG device_information_class = 4;
+    constexpr ULONG disk_device = 7;
+    constexpr ULONG remote_device = 0x00000010;
+    DeviceInformation device{};
+    IO_STATUS_BLOCK result{};
+    const auto status =
+        query(folder->value, &result, &device, sizeof(device), device_information_class);
+    if (status != 0) {
+        native_status(IoFault::sync_folder, status, folder->path);
+    }
+    if (result.Status != 0) {
+        native_status(IoFault::sync_folder, result.Status, folder->path);
+    }
+    if (result.Information != sizeof(device)) {
+        throw IoError(IoFault::sync_folder, std::make_error_code(std::errc::io_error),
+                      IoSubject::folder(folder->path));
+    }
+    if (device.type != disk_device || (device.characteristics & remote_device) != 0) {
+        return {NamespaceSyncRoute::post_name_file_required};
+    }
+
+    FILE_ID_INFO expected{};
+    if (!::GetFileInformationByHandleEx(folder->value, FileIdInfo, &expected, sizeof(expected))) {
+        fail(IoFault::sync_folder, folder->path);
+    }
+    Handle writable;
+    writable.value = ::CreateFileW(folder->path.c_str(), GENERIC_WRITE, shares, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (writable.value == INVALID_HANDLE_VALUE) {
+        const auto code = ::GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
+            throw NotFound(IoSubject::folder(folder->path));
+        }
+        fail(IoFault::open_folder, folder->path, code);
+    }
+    FILE_ID_INFO actual{};
+    if (!::GetFileInformationByHandleEx(writable.value, FileIdInfo, &actual, sizeof(actual))) {
+        fail(IoFault::sync_folder, folder->path);
+    }
+    if (actual.VolumeSerialNumber != expected.VolumeSerialNumber ||
+        std::memcmp(actual.FileId.Identifier, expected.FileId.Identifier,
+                    sizeof(actual.FileId.Identifier)) != 0) {
+        throw IoError(IoFault::open_folder, std::make_error_code(std::errc::state_not_recoverable),
+                      IoSubject::folder(folder->path));
+    }
+    if (!::FlushFileBuffers(writable.value)) {
+        fail(IoFault::sync_folder, folder->path);
+    }
+    return {NamespaceSyncRoute::directory_barrier};
 }
 
 base::ByteCount NativeOperations::length(const file_handle &file) {

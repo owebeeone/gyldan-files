@@ -5,8 +5,12 @@ the owner's request to settle the interface and close the scratch-probe gaps.
 [REQUIREMENTS.md](REQUIREMENTS.md) governs behavior. This document selects names,
 signatures and ownership rules in place of its illustrative API and the older
 DESIGN proposals. Implementation and test evidence are recorded in [VALIDATION.md](VALIDATION.md);
-Windows durable recursive directory creation remains an explicit unsupported
-operation. Requirements are unchanged.
+The 18 November follow-up supplies a strict directory barrier for verified local
+Windows NTFS volumes. ReFS, remote volumes and unavailable qualification routes
+remain explicitly unsupported for durable recursive creation. General Windows
+`Folder::sync` retains its post-name-file protocol. See
+[the rationale and validation boundary](WINDOWS_DIRECTORY_DURABILITY.md).
+Requirements are unchanged.
 Namespace: `gyldan::files`.
 
 ## 1. Types and platform boundary
@@ -328,8 +332,15 @@ exception rather than an IoError.
 make(path) creates missing ancestors and makes their entries durable deepest
 first. Repeating it repairs the specified existing-path durability. Required
 parent-sync failure propagates; an inaccessible preexisting parent is skipped
-only under FILES-26. Windows directory/no-op capability does not by itself
-prove the composed recursive-make durability contract; the native gate remains.
+only under FILES-26. A private strict directory operation is separate from the
+ordinary folder namespace-sync route. On verified local Windows NTFS, it opens
+a write handle, matches its volume/file identity against the pinned directory
+before flushing, and requires the actual directory flush to succeed. Only an
+`open_folder` permission failure can qualify for the preexisting-parent
+exception; flush, metadata-query, identity and listing failures propagate.
+ReFS and remote/unqualified routes cannot report a directory barrier. The
+[Windows rationale](WINDOWS_DIRECTORY_DURABILITY.md) identifies the public
+contracts, explicit compositional inference and tested platform boundaries.
 
 ## 5. One lock primitive
 
@@ -640,5 +651,7 @@ an API has now been selected.
 Implementation note: if recursive make encounters a namespace-sync route that
 requires a post-name **file** barrier, it throws IoError(sync_folder,
 operation_not_supported). It cannot use that route as evidence that a directory
-ancestor is durable. This currently applies to Windows; callers may use open on
-an existing directory, but FILES-25/26 acceptance remains outstanding there.
+ancestor is durable. Windows recursive make now has a separate strict barrier on
+verified local NTFS; ReFS and remote/unqualified routes retain this refusal.
+Opening existing directories remains available subject to normal permissions.
+This distinction does not change the ordinary file-publication protocol.

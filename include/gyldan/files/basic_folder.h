@@ -389,6 +389,16 @@ template <class Ops> class BasicFolder {
 template <class Ops> class BasicFolders {
     typename Ops::environment environment_ = Ops::environment::make();
 
+    static NamespaceSyncReport sync_directory(const typename Ops::folder_handle &parent) {
+        // Recursive directory creation needs a directory barrier even where
+        // ordinary file publication uses a post-name file flush instead.
+        if constexpr (requires { Ops::sync_directory(parent); }) {
+            return Ops::sync_directory(parent);
+        } else {
+            return Ops::sync_folder(parent);
+        }
+    }
+
   public:
     using folder = BasicFolder<Ops>;
 
@@ -412,16 +422,17 @@ template <class Ops> class BasicFolders {
             typename Ops::folder_handle parent;
             try {
                 parent = Ops::open_folder(environment_, it->first.parent_path());
+                if (sync_directory(parent).route != NamespaceSyncRoute::directory_barrier) {
+                    throw IoError(IoFault::sync_folder,
+                                  std::make_error_code(std::errc::operation_not_supported),
+                                  IoSubject::folder(it->first.parent_path()));
+                }
             } catch (const IoError &error) {
-                if (it->second || error.code() != std::errc::permission_denied) {
+                if (it->second || error.fault() != IoFault::open_folder ||
+                    error.code() != std::errc::permission_denied) {
                     throw;
                 }
                 continue;
-            }
-            if (Ops::sync_folder(parent).route != NamespaceSyncRoute::directory_barrier) {
-                throw IoError(IoFault::sync_folder,
-                              std::make_error_code(std::errc::operation_not_supported),
-                              IoSubject::folder(it->first.parent_path()));
             }
             repair = Ops::entries(parent).size() == 1;
         }

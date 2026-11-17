@@ -71,22 +71,30 @@ gyldan-gci --repo gyldan-files --dependency gyldan-base=gyldan-base --dependency
 GCI obtains login, toolchain and Debug/Release details from `~/.gci/config.yml`.
 Credentials and local machine configuration stay outside the source tree.
 
-The filesystem matrix covers Windows 10 and Windows 11 with NTFS and ReFS,
+The filesystem matrix covers Windows x64 with NTFS and ReFS,
 macOS with APFS, Raspberry Pi with ext4, XFS and Btrfs, and WSL with ext4 using
 GCC and Clang. Filesystem-specific profiles select both build and test storage;
 the test suite independently verifies the filesystem containing actual test data.
 Host mappings, credentials and storage locations are held in private GCI
 configuration on all four controllers.
 
+The latest directory-creation qualification verified both Windows hosts as
+Windows 11 build 26200; legacy `win10` aliases do not establish Windows 10
+coverage. Exact compiler versions and evidence are in
+[validation](dev-docs/VALIDATION.md).
+
 ## Current platform limits
 
 Windows file creation uses no-replace, write-through publication followed by a
 flush of the same file. Folder sync returns `post_name_file_required` there.
-That route does **not** prove the durability of directory ancestors. Consequently
-Windows `DiskFolders::make` reports `IoError(sync_folder,
-operation_not_supported)` rather than return a false durability guarantee; it may
-have created directories before reporting failure. `open` works on a directory
-prepared by the application or installer. FILES-25/26 remain open on Windows.
+That general file-publication route does **not** prove directory-ancestor
+durability. `DiskFolders::make` now uses a separate strict directory barrier on
+verified local NTFS, with ordinary directory write permissions. Fresh production
+Shared/Python creation and deepest-first/retry behavior pass. ReFS and remote or
+unqualified routes still report `IoError(sync_folder, operation_not_supported)`;
+directories may already be visible after refusal. See the
+[NTFS rationale](dev-docs/WINDOWS_DIRECTORY_DURABILITY.md) and
+[fresh-creation evidence](../gyldan-shared-py/dev-docs/WINDOWS_CREATION_VALIDATION.md).
 
 The Windows boot source queries the kernel boot-environment GUID dynamically.
 It fails explicitly if unavailable. Same-boot stability is tested between

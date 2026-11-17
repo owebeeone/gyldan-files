@@ -1,4 +1,4 @@
-add_executable(files_tests files_test.cpp append_test.cpp)
+add_executable(files_tests files_test.cpp append_test.cpp directory_make_test.cpp)
 target_link_libraries(files_tests PRIVATE gyldan::files_native gyldan::testing GTest::gtest_main)
 if(MSVC)
     target_compile_options(files_tests PRIVATE /W4 /WX /permissive- /Zc:__cplusplus)

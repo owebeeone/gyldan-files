@@ -1,9 +1,14 @@
 # gyldan-files design
 
-Status: 17 November 2026. Generic/memory and Linux/macOS/Windows native bindings
+Status: 18 November 2026. Generic/memory and Linux/macOS/Windows native bindings
 are implemented. [VALIDATION.md](VALIDATION.md) records test evidence and remaining
-acceptance gates; this is not full requirement acceptance. In particular, Windows
-durable recursive directory creation remains unsupported and fails explicitly.
+acceptance gates; this is not full requirement acceptance. Windows durable
+recursive creation now uses a strict barrier on verified local NTFS. ReFS,
+remote volumes and unqualified routes refuse honestly. The local acceptance
+results and explicit documentation inference are recorded in
+[Windows directory durability](WINDOWS_DIRECTORY_DURABILITY.md); the expanded
+GCI qualification is complete for the tested configurations. Both Windows hosts
+were verified as Windows 11, despite legacy `win10` aliases.
 [REQUIREMENTS.md](REQUIREMENTS.md) is authoritative. The shared
 [design brief](../../dev-docs/DESIGN_BRIEF.md) and
 [contract record](../../dev-docs/DEPENDENCY_CONTRACTS.md) govern coordination.
@@ -209,8 +214,10 @@ no-op and requires the newly named file to be synced after publication.
 The platform binding implements this capability route rather
 than inventing an unsupported-directory refusal. Microsoft's
 [directory-handle documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/obtaining-a-handle-to-a-directory)
-does not establish a portable directory-flush equivalent. Section 13 verifies
-the FILES-28 route on Windows with the supported local-filesystem configuration.
+does not alone establish a portable directory-flush equivalent. The general
+Windows `Folder::sync` retains the FILES-28 route; recursive directory creation
+uses the separate strict local-NTFS operation described below. This avoids
+adding parent-directory write-access requirements to ordinary file publication.
 
 ## 6. Folder and staged-creation protocol
 
@@ -309,6 +316,23 @@ skipped; inability to sync a parent whose entry it created is an error.
 The memory binding records these namespace guarantees and can interrupt each
 creation/sync step, so retry verifies FILES-25 through FILES-26 rather than
 merely treating existence as success.
+
+`BasicFolders::make` selects a private `Ops::sync_directory` when supplied,
+otherwise retaining the existing operation set's `sync_folder`. Linux and macOS
+delegate to their existing directory barriers; memory retains its durability
+images and injected faults. Windows verifies NTFS plus a complete local disk
+device-information result on the pinned directory. It opens the path with
+`CreateFileW(GENERIC_WRITE, FILE_FLAG_BACKUP_SEMANTICS)`, compares volume serial
+and file ID against the pinned original before flushing, then requires
+`FlushFileBuffers` success. A different identity is refused before receiving a
+barrier. Directory type validation also prevents regular-file success.
+
+Writable synchronization-handle acquisition reports `open_folder`. Its
+permission denial is skippable only for an applicable preexisting entry under
+FILES-26; an actual `sync_folder` failure is never that exception. Existing
+Windows ancestors are not preemptively required to grant list access during the
+mkdir walk. ReFS, remote devices and unknown capabilities cannot stand in for a
+directory barrier. See [the documentation chain and probe evidence](WINDOWS_DIRECTORY_DURABILITY.md).
 
 ## 7. One lock primitive, with explicit fork handling
 
@@ -620,9 +644,9 @@ The required macOS, Linux and Windows local-filesystem configurations must
 each work, including the specified fallback routes of FILES-16, FILES-28 and
 FILES-43. Network filesystems and unverified locking/mapping filesystems remain
 outside the guarantee. No platform result
-is claimed by this design pass. Windows boot and namespace durability remain
-implementation verification gates, not demonstrated project impossibilities
-or authorization to change infrastructure.
+was claimed by the original design pass. The subsequent local NTFS directory
+route is now separately qualified in [VALIDATION.md](VALIDATION.md); remaining
+boot/hardware acceptance is not authorization to change infrastructure.
 
 ## 14. Coordination and scope findings
 
@@ -838,13 +862,15 @@ Protected-file removal uses a deletion handle and POSIX-semantics disposition so
 existing open handles do not leave the name delete-pending. Guard restoration
 failures are retained as compound diagnostics.
 
-Windows Folder::sync selects the documented API's post-name-file route. The
-common recursive make protocol refuses that result with operation_not_supported:
-a post-name file barrier cannot synchronize a newly made directory ancestor.
-This leaves FILES-25/26 open on Windows. This is an implementation limitation,
-not a revised requirement or a claim that Windows cannot support the requirement.
-Current native tests prepare their temporary directories through the test harness
-and open them; a separate Windows fixture verifies this explicit refusal.
+Windows Folder::sync retains the documented post-name-file route. Recursive
+make instead calls the private strict directory operation: local NTFS is
+qualified by handle-based filesystem/locality checks, identity-checked writable
+directory acquisition and FlushFileBuffers. The common code flushes required
+parents deepest first and preserves FILES-26's exact retry permission boundary.
+ReFS and remote/unqualified routes refuse the strict barrier. Fresh native
+Files, Shared and Python tests exercise absent ancestors; other fixtures still
+prepare existing directories to test operations inside them. See
+[the rationale and acceptance boundary](WINDOWS_DIRECTORY_DURABILITY.md).
 
 Windows boot identity uses the boot-environment GUID returned by dynamically
 resolved NtQuerySystemInformation. This native-system interface is not a stable

@@ -47,6 +47,7 @@ struct NativeOperations {
                                const std::filesystem::path &, PhysicalFile, const file_handle &);
     static Removal remove(const folder_handle &, const std::filesystem::path &);
     static NamespaceSyncReport sync_folder(const folder_handle &);
+    static NamespaceSyncReport sync_directory(const folder_handle &);
     static base::ByteCount length(const file_handle &);
     static base::ByteCount read(const file_handle &, base::ByteOffset, std::span<std::uint8_t>);
     static base::ByteCount write(const file_handle &, base::ByteOffset, base::ByteView, IoFault);

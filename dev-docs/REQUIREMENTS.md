@@ -2,7 +2,9 @@
 
 Status: 17 November 2026. Behavioral requirements. [API.md](API.md) selects the
 implemented interface; [VALIDATION.md](VALIDATION.md) records passing checks and
-remaining acceptance gates, including Windows durable directory creation.
+remaining acceptance gates. Local Windows NTFS directory creation is now
+qualified; ReFS/remote restrictions and the hardware-validation boundary are
+recorded there. The behavioral requirements below are unchanged.
 
 ## Purpose
 

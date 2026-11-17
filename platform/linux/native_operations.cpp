@@ -28,6 +28,10 @@ NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &folder) {
     return {NamespaceSyncRoute::directory_barrier};
 }
 
+NamespaceSyncReport NativeOperations::sync_directory(const folder_handle &folder) {
+    return sync_folder(folder);
+}
+
 AllocationReport NativeOperations::allocate(const file_handle &file, base::ByteCount count) {
     if (count.is_zero()) {
         return {AllocationRoute::storage_reserved};

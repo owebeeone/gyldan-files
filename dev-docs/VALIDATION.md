@@ -1,6 +1,86 @@
 # gyldan-files validation report
 
-## Current Shared-handoff provider evidence
+## Directory fix: complete GCI follow-up, 18 November 2026
+
+The final independent audit accepts **15 configured aliases, 30 effective
+Debug/Release XML reports: 2,646 registered checks, 2,598 passed, 48 expected
+filesystem-profile skips, zero failures**. NTFS runs pass 90/91 with one
+ReFS-only skip; ReFS runs pass 86/91 with five NTFS-only skips; every POSIX run
+passes all 85 checks. The aliases cover 11 distinct compiler/target/filesystem
+combinations, including WSL GCC/Clang on ext4, both Mac targets on APFS and Pi
+GCC on actual ext4/XFS/Btrfs. Rosetta is not separate Intel hardware.
+
+Windows runs use MSVC 19.44.35228.0 and 19.33.31630.0 on two hosts, each with
+NTFS/ReFS profiles. Native OS probes identify **both as Windows 11 build
+26200.9974, 25H2**. Legacy aliases named `win10` do not establish Windows 10
+execution; an actual Windows 10 environment remains unverified.
+
+Snapshot `675da1dcaae6489dc5f75aa3a33ea534d72e2d5889e744a29490b6ac62e78f4a`
+contains 151 Files/Base/Log/Testing inputs. All 151 cached files match on all
+15 effective targets. Current source/test/CMake inputs still match; later
+documentation changes are separate. The
+[final audit](../build/gci-windows-durable-evidence/final.json) records XML
+paths/hashes, compilers, actual filesystems and source verification.
+
+One initial Windows consumer compiler-detection attempt failed in MSBuild's
+scratch-directory creation. The original controller's failure is retained.
+An exact source/worker replay with only a shorter private NTFS cache path passed
+the complete Debug and Release suite. The
+[retry evidence](../build/gci-windows-durable-short-retry/summary.json) and
+original log referenced by the audit remain distinct; no precise path-length
+ceiling or production filesystem defect is inferred.
+
+The related installed Python acceptance also passed **448/448 cases across
+eight profiles and both configurations, with no skips**. See
+[full fresh-creation validation](../../gyldan-shared-py/dev-docs/WINDOWS_CREATION_VALIDATION.md)
+for public C++ Shared, typed Python objects, independent-process persisted data,
+the books example, exact commands, source and environment boundaries.
+ReFS/remote/unqualified routes remain unsupported for strict creation. These
+functional results do not certify physical power-cut survival. No GitHub Actions
+were run or checked.
+
+## Local Windows directory-creation acceptance, 18 November 2026
+
+The strict recursive-directory route has completed local acceptance on Windows
+build 26200 with MSVC 19.44.35228.0 x64 Debug, using an ordinary non-administrator
+account. This qualifies the tested local NTFS route and the observed ReFS
+refusal. The expanded platform/configuration matrix is recorded above.
+Requirements are unchanged. See
+[the rationale, public references and explicit compositional inference](WINDOWS_DIRECTORY_DURABILITY.md).
+
+| Local check | Result | Evidence |
+| --- | --- | --- |
+| Complete Files suite on C: NTFS | 90 passed, one ReFS-only profile skip; zero failures/errors, 91 registered checks | [NTFS XML](../build/windows-durable-regressions/files-suite-ntfs.xml) |
+| Same complete Files suite on E: ReFS | 86 passed, five NTFS-only profile skips; zero failures/errors, 91 registered checks | [ReFS XML](../build/windows-durable-regressions/files-suite-refs.xml) |
+| Public Shared fresh creation on NTFS | Fresh missing ancestors and `.gyldan`, writes, close/reopen and current/historical values passed; source rules passed | [Shared XML](../../gyldan-shared/build/debug-native/fresh-creation-ntfs.xml) |
+| Public Shared ReFS refusal | Exact `sync_folder` / `operation_not_supported` and empty database inventory passed | [Shared refusal XML](../../gyldan-shared/build/debug-native/fresh-creation-refs.xml) |
+| Fresh installed Python acceptance on NTFS | Two passed: production `Catalog.create`, generated typed objects/references/folders/queries/history with separate-process verification, and the fresh-path books example | [Python XML](../../gyldan-shared-py/build/windows-directory-native/python-checks/pytest.xml) |
+| Same installed Python module on ReFS | Two exact unsupported-capability checks passed | [Python refusal XML](../../gyldan-shared-py/build/windows-directory-native/fresh-python-refs.xml) |
+
+Native coverage includes fresh recursive make, existing-path repair, the
+FILES-26 inaccessible-parent boundary, wrong-type rejection, changed/missing
+pinned paths and identity validation before flushing. Common/memory coverage
+checks deepest-first order, interrupted creation and barriers, retry, error
+operation/path preservation, and strict acquisition versus actual flush
+failure. The ordinary Windows file-publication route remains unchanged.
+Source rules check inactive platform sources; clang-format 19.1.5 checks passed.
+
+[Before-fix native tests](../build/windows-durable-probe/windows-directory-before-ntfs.xml)
+and [their source boundary](../build/windows-durable-probe/windows-directory-before-boundary.json)
+record the failing fresh/type/permission cases before the Windows implementation
+changed. [API probe evidence](../build/windows-durable-probe/summary.json) records
+the original Files and Catalog refusals, actual filesystems and enabled
+privileges. [Shared source/environment evidence](../../gyldan-shared/build/debug-native/fresh-creation-boundary.json)
+records the tested production source hashes. The newly added Shared regression
+was first built after the fix; it is not represented as an observed pre-fix
+failure.
+
+ReFS and remote/unqualified volumes do not receive directory-barrier success.
+Actual remote-volume execution is not qualified. Functional tests, controlled
+faults and ordinary separate-process reopening do not certify hardware or
+physical power-cut survival. No GitHub Actions were run or checked.
+
+## Archived Shared-handoff provider evidence
 
 Audit updated 18 November 2026. The archived standalone Files suite passed
 **67 tests in Debug and 67 in Release on all eleven normal profiles**:
@@ -42,10 +122,12 @@ projection and matrix are in
 
 Later workspace logging/dependency edits are **not qualified by these archived
 results**. Earlier Pi or sanitizer results below retain their checkpoint scope;
-no current provider sanitizer result is claimed here. Windows durable recursive
-directory creation remains an explicit Files capability limit; tests using
-precreated directories do not remove it. Controlled faults/process exits do
-not establish device power-cut survival. No GitHub Actions were run or checked.
+no current provider sanitizer result is claimed here. That captured source
+retained the Windows durable recursive-directory limitation; its precreated
+directory tests did not qualify production creation. The local follow-up above
+is separate evidence for the later NTFS implementation. Controlled faults and
+process exits do not establish device power-cut survival. No GitHub Actions
+were run or checked.
 
 ## Earlier checkpoint evidence
 
@@ -114,13 +196,15 @@ mapping stress remains acceptance work.
 
 ### Acceptance limitations
 
-1. **Windows durable recursive directory creation remains unsupported.**
+1. **At this earlier checkpoint, Windows durable recursive creation was unsupported.**
    FILES-25/26 require a durability guarantee that the selected post-name-file
    route does not establish for directory ancestors. `DiskFolders::make`
    reports `IoError(sync_folder, operation_not_supported)` rather than claim
    success; directories may have been created before the error. A fixture
    verifies this refusal. Windows file/lock/mapping tests use harness-prepared
-   directories, so passing results do not close this requirement.
+   directories, so those passing results did not close this requirement. The
+   later local-NTFS implementation and acceptance are recorded above; ReFS and
+   remote/unqualified routes remain unsupported for a directory barrier.
 2. The Windows boot source uses a dynamically resolved native boot-environment
    query. Same-boot agreement is established on Windows 10 and Windows 11;
    restart, hibernation, Fast Startup and future-version compatibility require
@@ -218,5 +302,5 @@ read-only access, and shares sync-failure poisoning while a fresh open remains
 independent. The POSIX helper also checks inherited pin creation and access
 refusal before native work. Source rules, isolated headers and source/install
 consumers pass. These results cover the new pin, temporary and replacement
-interfaces on those hosts; the remaining GCI environments and Windows durable
-recursive directory-creation limitation remain as recorded above.
+interfaces on those hosts; they do not qualify the later local-NTFS directory
+route. Its local acceptance and remaining matrix boundaries are recorded above.
