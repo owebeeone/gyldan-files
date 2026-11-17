@@ -317,4 +317,8 @@ concept Folders = Folder<typename F::folder> && requires(F &folders, FolderPath 
     { folders.open(path) } -> std::same_as<typename F::folder>;
     { folders.make(path) } -> std::same_as<typename F::folder>;
 };
+template<class D>
+concept ReplaceableFolder = Folder<D> && requires(D& folder, FileName name, PhysicalFile expected) {
+    { folder.replace(name, expected, [](typename D::file&) {}) } -> std::same_as<ReplacementReport>;
+};
 } // namespace gyldan::files

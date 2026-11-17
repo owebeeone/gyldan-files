@@ -113,6 +113,44 @@ TYPED_TEST(FileContract, ReadOnlyOpenRefusesMutationsAndProtectedFileCanBeRemove
     EXPECT_EQ(this->folder.remove(name("data")), f::Removal::removed);
     EXPECT_EQ(this->folder.remove(name("data")), f::Removal::absent);
 }
+TYPED_TEST(FileContract, AtomicReplacementPreservesOldBackingAndRefusesWrongTarget) {
+    this->folder.create(name("data"), [](auto& file) { file.append(b::view_of("old")); file.make_read_only(); });
+    auto old = this->folder.open(name("data"), {f::FileAccess::read_only});
+    const auto old_id = old.physical();
+    const auto result = this->folder.replace(name("data"), old_id, [](auto& candidate) {
+        candidate.append(b::view_of("new"));
+        candidate.make_read_only();
+    });
+    ASSERT_EQ(result.outcome, f::Replacement::replaced);
+    ASSERT_TRUE(result.installed);
+    EXPECT_NE(*result.installed, old_id);
+    EXPECT_EQ(this->folder.physical(name("data")), result.installed);
+    EXPECT_EQ(old.read(Offset::zero(), Count::bytes(3)), bytes("old"));
+    EXPECT_EQ(this->folder.open(name("data"), {f::FileAccess::read_only}).read(Offset::zero(), Count::bytes(3)), bytes("new"));
+    bool invoked = false;
+    EXPECT_EQ(this->folder.replace(name("data"), old_id, [&](auto&) { invoked = true; }).outcome,
+              f::Replacement::changed);
+    EXPECT_EQ(this->folder.replace(name("absent"), old_id, [&](auto&) { invoked = true; }).outcome,
+              f::Replacement::missing);
+    EXPECT_FALSE(invoked);
+    EXPECT_TRUE(this->folder.leftovers().empty());
+}
+TYPED_TEST(FileContract, ReplacementRechecksIdentityAfterPreparationAndKeepsForeignTarget) {
+    this->folder.create(name("data"), [](auto& file) { file.append(b::view_of("old")); });
+    const auto expected = this->folder.physical(name("data"));
+    std::optional<f::PhysicalFile> foreign;
+    const auto result = this->folder.replace(name("data"), expected, [&](auto& candidate) {
+        candidate.append(b::view_of("candidate"));
+        this->folder.remove(name("data"));
+        this->folder.create(name("data"), [](auto& file) { file.append(b::view_of("foreign")); });
+        foreign = this->folder.physical(name("data"));
+    });
+    EXPECT_EQ(result.outcome, f::Replacement::changed);
+    EXPECT_FALSE(result.installed);
+    EXPECT_EQ(this->folder.physical(name("data")), foreign);
+    EXPECT_EQ(this->folder.open(name("data")).read(Offset::zero(), Count::bytes(7)), bytes("foreign"));
+    EXPECT_TRUE(this->folder.leftovers().empty());
+}
 TYPED_TEST(FileContract, ExistingNameIsNeverReplacedAndFailedPreparationCleansUp) {
     auto file = this->create("winner");
     EXPECT_EQ(
@@ -326,6 +364,99 @@ TEST(Memory, PrimaryAndCleanupErrorsRetainRecognizableLeftover) {
     folder.heal();
     EXPECT_EQ(folder.remove(leftovers[0].temporary), f::Removal::removed);
 }
+TEST(Memory, ReplacementFailureRetainsPrimaryGuardAndOwnedCleanupFacts) {
+    f::MemoryFolders folders;
+    auto folder = folders.make(f::FolderPath::from_native("/replacement/failure"));
+    folder.create(name("target"), [](auto& file) { file.append(b::view_of("old")); file.make_read_only(); });
+    const auto prior = folder.physical(name("target"));
+    folder.faults().fail_on(f::IoFault::replace_name, f::FailureOrdinal::at(1), std::make_error_code(std::errc::io_error));
+    folder.faults().fail_always(f::IoFault::remove, std::make_error_code(std::errc::permission_denied));
+    try {
+        folder.replace(name("target"), prior, [](auto& file) { file.append(b::view_of("new")); });
+        FAIL();
+    } catch (const f::ReplacementFailed& error) {
+        try { std::rethrow_exception(error.primary()); }
+        catch (const f::IoError& primary) { EXPECT_EQ(primary.fault(), f::IoFault::replace_name); }
+        ASSERT_EQ(error.cleanup_failures().size(), 1U);
+        EXPECT_EQ(error.cleanup_failures().front().fault(), f::IoFault::remove);
+        EXPECT_EQ(error.observation().final_name.observed_identity, prior);
+        EXPECT_EQ(error.observation().temporary.presence, f::EntryPresence::present);
+        EXPECT_EQ(error.observation().temporary.observed_identity, error.observation().attempted_identity);
+    }
+    EXPECT_EQ(folder.physical(name("target")), prior);
+    EXPECT_THROW(folder.open(name("target")), f::IoError); // old node's read-only guard was untouched
+    folder.heal();
+    ASSERT_EQ(folder.leftovers().size(), 1U);
+    folder.remove(folder.leftovers().front().temporary);
+}
+TEST(Memory, ReplacementPreparationAndCandidateSyncNeverChangeTarget) {
+    f::MemoryFolders folders;
+    auto folder = folders.make(f::FolderPath::from_native("/replacement/preparation"));
+    folder.create(name("target"), [](auto& file) { file.append(b::view_of("old")); });
+    const auto prior = folder.physical(name("target"));
+    const auto exact = std::make_exception_ptr(std::runtime_error("preparation refused"));
+    try {
+        folder.replace(name("target"), prior, [&](auto&) { std::rethrow_exception(exact); });
+        FAIL();
+    } catch (const f::ReplacementFailed& error) {
+        try { std::rethrow_exception(error.primary()); }
+        catch (const std::runtime_error& primary) { EXPECT_STREQ(primary.what(), "preparation refused"); }
+        EXPECT_TRUE(error.cleanup_failures().empty());
+        EXPECT_EQ(error.observation().temporary.presence, f::EntryPresence::absent);
+        EXPECT_EQ(error.observation().temporary.durability, f::EntryDurability::confirmed);
+    }
+    try {
+        folder.replace(name("target"), prior, [](auto& candidate) {
+            candidate.append(b::view_of("new"));
+            candidate.faults().fail_on(f::IoFault::sync_file, f::FailureOrdinal::at(1), std::make_error_code(std::errc::io_error));
+        });
+        FAIL();
+    } catch (const f::ReplacementFailed& error) {
+        try { std::rethrow_exception(error.primary()); }
+        catch (const f::IoError& primary) { EXPECT_EQ(primary.fault(), f::IoFault::sync_file); }
+        EXPECT_EQ(error.observation().final_name.observed_identity, prior);
+    }
+    EXPECT_EQ(folder.physical(name("target")), prior);
+    EXPECT_TRUE(folder.leftovers().empty());
+}
+TEST(Memory, AtomicReplacementCrashChoicesKeepOldOrNewPhysicalBinding) {
+    f::MemoryFolders folders;
+    const auto path = f::FolderPath::from_native("/replacement/unknown");
+    auto folder = folders.make(path);
+    folder.create(name("target"), [](auto& file) { file.append(b::view_of("old")); });
+    const auto prior = folder.physical(name("target"));
+    std::optional<f::PhysicalFile> installed;
+    folder.faults().fail_on(f::IoFault::sync_folder, f::FailureOrdinal::at(1), std::make_error_code(std::errc::io_error));
+    try {
+        folder.replace(name("target"), prior, [](auto& file) { file.append(b::view_of("new")); });
+        FAIL();
+    } catch (const f::ReplacementFailed& error) {
+        installed = error.observation().attempted_identity;
+        EXPECT_EQ(error.observation().final_name.observed_identity, installed);
+        EXPECT_EQ(error.observation().final_name.durability, f::EntryDurability::unknown);
+    }
+    ASSERT_TRUE(installed);
+    EXPECT_NE(*installed, prior);
+    EXPECT_EQ(folder.physical(name("target")), installed); // no rollback/delete of the installed name
+    const auto trace = folder.trace();
+    const auto effect = std::find_if(trace.begin(), trace.end(), [](const auto& event) {
+        return event.kind == f::EffectKind::namespace_replacement;
+    });
+    ASSERT_NE(effect, trace.end());
+    const auto crash = folder.crash_state();
+    f::CrashSelection before, after;
+    before.choose_entry(effect->id, f::Persistence::before);
+    after.choose_entry(effect->id, f::Persistence::after);
+    EXPECT_EQ(crash.materialize(before).physical(path, name("target")), prior);
+    const auto new_image = crash.materialize(after);
+    EXPECT_EQ(new_image.physical(path, name("target")), installed);
+    EXPECT_TRUE(std::ranges::equal(new_image.bytes(*installed), b::view_of("new")));
+    EXPECT_EQ(crash.materialize({}).physical(path, name("target")), prior);
+    folder.heal();
+    folder.sync();
+    EXPECT_EQ(folder.crash_state().materialize({}).physical(path, name("target")), installed);
+    EXPECT_THROW(folder.crash_state().materialize(before), f::InvalidCrashChoice);
+}
 TEST(Memory, PostPublicationFailureRemovesOnlyOwnFinalName) {
     f::MemoryFolders folders;
     auto folder = folders.make(f::FolderPath::from_native("post"));
@@ -458,6 +589,28 @@ static_assert(f::Folders<f::MemoryFolders> && f::Folders<f::DiskFolders>);
 static_assert(!std::copy_constructible<f::DiskFile> && std::copy_constructible<f::MemoryFile>);
 
 class Native : public FileContract<DiskWorld> {};
+TEST_F(Native, AtomicReplacementRetainsAReadOnlyMappedOldFile) {
+    auto old = create();
+    old.allocate(Count::kibibytes(64));
+    old.write_at(Offset::zero(), b::view_of("old"));
+    old.sync();
+    const auto prior = old.physical();
+    auto retained = f::Mapping::map(old, b::Alignment::bytes(65536), f::MappingAccess::read_only);
+    old.make_read_only();
+    const auto result = folder.replace(name("data"), prior, [](auto& candidate) {
+        candidate.allocate(Count::kibibytes(64));
+        candidate.write_at(Offset::zero(), b::view_of("new"));
+        candidate.make_read_only();
+    });
+    ASSERT_EQ(result.outcome, f::Replacement::replaced);
+    EXPECT_EQ(retained.base()[0], std::byte{'o'});
+    EXPECT_EQ(retained.base()[1], std::byte{'l'});
+    EXPECT_EQ(retained.base()[2], std::byte{'d'});
+    auto fresh = folder.open(name("data"), {f::FileAccess::read_only});
+    EXPECT_EQ(fresh.physical(), result.installed);
+    EXPECT_NE(fresh.physical(), prior);
+    EXPECT_EQ(fresh.read(Offset::zero(), Count::bytes(3)), bytes("new"));
+}
 struct Observer {
     std::vector<f::ByteRange> ranges;
     void made_durable(Offset from, Count count) noexcept {
@@ -565,6 +718,13 @@ struct ScriptedNative : f::detail::NativeOperations {
         }
         return f::detail::NativeOperations::sync_file(handle);
     }
+    static f::NamespaceSyncReport sync_folder(const folder_handle& handle) {
+        const auto decision = faults.next(f::IoFault::sync_folder);
+        if (decision.code) {
+            throw f::IoError(f::IoFault::sync_folder, decision.code, f::IoSubject::folder("scripted"));
+        }
+        return f::detail::NativeOperations::sync_folder(handle);
+    }
     static void flush(const region_handle &region, Offset from, Count count) {
         ++page_flushes;
         auto decision = faults.next(f::IoFault::sync_mapping);
@@ -575,6 +735,36 @@ struct ScriptedNative : f::detail::NativeOperations {
         f::detail::NativeOperations::flush(region, from, count);
     }
 };
+TEST_F(Native, ReplacementBarrierFailureNeverDeletesInstalledName) {
+    struct Heal { ~Heal() { ScriptedNative::faults.heal(); } } heal;
+    f::BasicFolders<ScriptedNative> scripted;
+    auto directory = scripted.open(f::FolderPath::from_native(root));
+    directory.create(name("target"), [](auto& file) { file.append(b::view_of("old")); file.make_read_only(); });
+    const auto expected = directory.physical(name("target"));
+    const auto route = directory.sync().route;
+    const auto failed = route == f::NamespaceSyncRoute::post_name_file_required
+        ? f::IoFault::sync_file : f::IoFault::sync_folder;
+    ScriptedNative::faults.fail_on(failed, f::FailureOrdinal::at(
+        route == f::NamespaceSyncRoute::post_name_file_required ? 2 : 1), std::make_error_code(std::errc::io_error));
+    std::optional<f::PhysicalFile> installed;
+    try {
+        directory.replace(name("target"), expected, [](auto& file) { file.append(b::view_of("new")); file.make_read_only(); });
+        FAIL();
+    } catch (const f::ReplacementFailed& error) {
+        installed = error.observation().attempted_identity;
+        EXPECT_EQ(error.observation().final_name.observed_identity, installed);
+        EXPECT_EQ(error.observation().final_name.durability, f::EntryDurability::unknown);
+        EXPECT_EQ(error.observation().temporary.presence, f::EntryPresence::absent);
+        EXPECT_TRUE(error.cleanup_failures().empty());
+        try { std::rethrow_exception(error.primary()); }
+        catch (const f::IoError& primary) { EXPECT_EQ(primary.fault(), failed); }
+    }
+    ASSERT_TRUE(installed);
+    EXPECT_NE(*installed, expected);
+    EXPECT_EQ(directory.physical(name("target")), installed);
+    EXPECT_EQ(directory.open(name("target"), {f::FileAccess::read_only}).read(Offset::zero(), Count::bytes(3)), bytes("new"));
+    EXPECT_TRUE(directory.leftovers().empty());
+}
 TEST_F(Native, PageFlushFailurePoisonsMappingWithoutNotifyingObserver) {
     using Map = f::BasicMapping<ScriptedNative>;
     f::BasicFolders<ScriptedNative> scripted;

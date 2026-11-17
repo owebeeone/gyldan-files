@@ -6,7 +6,7 @@
 
 namespace gyldan::files {
 enum class Persistence { before, after };
-enum class EffectKind { file_bytes, namespace_entry };
+enum class EffectKind { file_bytes, namespace_entry, namespace_replacement };
 struct IoEvent {
     IoEventId id;
     IoFault operation;
@@ -18,6 +18,8 @@ struct IoEvent {
     std::filesystem::path folder, name;
     bool before_present = false, after_present = false;
     std::optional<ByteRange> affected{};
+    std::optional<PhysicalFile> replaced{};
+    std::optional<std::filesystem::path> source_name{};
 };
 using CallTrace = std::vector<IoEvent>;
 class CrashSelection {
@@ -46,6 +48,7 @@ class CrashImage {
     friend class CrashState;
     std::map<PhysicalFile, base::Bytes> files_;
     std::map<std::filesystem::path, std::set<std::filesystem::path>> entries_;
+    std::map<std::filesystem::path, std::map<std::filesystem::path, PhysicalFile>> bindings_;
 
   public:
     base::ByteView bytes(PhysicalFile file) const {
@@ -65,6 +68,12 @@ class CrashImage {
             }
         }
         return result;
+    }
+    std::optional<PhysicalFile> physical(const FolderPath& folder, const FileName& name) const {
+        const auto parent = bindings_.find(folder.native().lexically_normal());
+        if (parent == bindings_.end()) { return std::nullopt; }
+        const auto found = parent->second.find(name.native());
+        return found == parent->second.end() ? std::nullopt : std::optional(found->second);
     }
 };
 class CrashState {
@@ -107,13 +116,27 @@ class CrashState {
             auto entry = [&](bool present) {
                 if (present) {
                     image.entries_[event.folder].insert(event.name);
+                    image.bindings_[event.folder][event.name] = event.file;
                 } else {
                     image.entries_[event.folder].erase(event.name);
+                    image.bindings_[event.folder].erase(event.name);
+                }
+            };
+            auto replacement = [&](Persistence value) {
+                if (!event.replaced || !event.source_name) {
+                    throw InvalidCrashChoice(CrashChoiceFault::outside_effect);
+                }
+                image.entries_[event.folder].insert(event.name);
+                image.bindings_[event.folder][event.name] = value == Persistence::after ? event.file : *event.replaced;
+                if (value == Persistence::after) {
+                    image.entries_[event.folder].erase(*event.source_name);
+                    image.bindings_[event.folder].erase(*event.source_name);
                 }
             };
             if (event.kind == EffectKind::namespace_entry && event.durable) {
                 entry(event.after_present);
             }
+            if (event.kind == EffectKind::namespace_replacement && event.durable) { replacement(Persistence::after); }
             for (const auto &choice : selection.choices_) {
                 if (choice.event != event.id) {
                     continue;
@@ -122,6 +145,10 @@ class CrashState {
                     throw InvalidCrashChoice(CrashChoiceFault::violates_guarantee);
                 }
                 if (choice.kind == CrashSelection::Kind::entry) {
+                    if (event.kind == EffectKind::namespace_replacement) {
+                        replacement(choice.value);
+                        continue;
+                    }
                     if (event.kind != EffectKind::namespace_entry) {
                         throw InvalidCrashChoice(CrashChoiceFault::outside_effect);
                     }
@@ -405,13 +432,43 @@ struct MemoryOperations {
         folder->node->entries.erase(found);
         return Removal::removed;
     }
+    static Replacement replace(const folder_handle& folder, const std::filesystem::path& temporary,
+                               const std::filesystem::path& target, PhysicalFile expected,
+                               const file_handle& candidate) {
+        std::lock_guard guard(folder->domain->mutex);
+        check(folder->node->faults, IoFault::replace_name, subject(folder, target));
+        const auto old = folder->node->entries.find(target);
+        if (old == folder->node->entries.end()) { return Replacement::missing; }
+        if (old->second->identity != expected) { return Replacement::changed; }
+        const auto owned = folder->node->entries.find(temporary);
+        if (owned == folder->node->entries.end() || owned->second != candidate->node) {
+            throw IoError(IoFault::replace_name, std::make_error_code(std::errc::state_not_recoverable), subject(folder, temporary));
+        }
+        IoEvent event{IoEventId::at(folder->domain->next_event), IoFault::replace_name,
+            candidate->node->identity, {}, {}, false, EffectKind::namespace_replacement,
+            folder->node->path, target, true, true};
+        event.replaced = expected;
+        event.source_name = temporary;
+        auto key = target;
+        folder->domain->events.reserve(folder->domain->events.size() + 1);
+        // All allocations precede the one in-memory namespace transition.
+        auto node = folder->node->entries.extract(owned);
+        --old->second->names;
+        folder->node->entries.erase(old);
+        node.key().swap(key);
+        folder->node->entries.insert(std::move(node));
+        ++folder->domain->next_event;
+        folder->domain->events.push_back(std::move(event));
+        return Replacement::replaced;
+    }
     static NamespaceSyncReport sync_folder(const folder_handle &folder) {
         std::lock_guard guard(folder->domain->mutex);
         check(folder->node->faults, IoFault::sync_folder, IoSubject::folder(folder->node->path));
         check(folder->domain->faults, IoFault::sync_folder, IoSubject::folder(folder->node->path));
         folder->node->durable = folder->node->entries;
         for (auto &event : folder->domain->events) {
-            if (event.kind == EffectKind::namespace_entry && event.folder == folder->node->path) {
+            if ((event.kind == EffectKind::namespace_entry || event.kind == EffectKind::namespace_replacement)
+                && event.folder == folder->node->path) {
                 event.durable = true;
             }
         }

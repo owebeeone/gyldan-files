@@ -36,6 +36,7 @@ enum class IoFault {
     list,
     create_temporary,
     publish_name,
+    replace_name,
     sync_folder,
     remove,
     restore_file_guard,
@@ -231,6 +232,7 @@ struct DowngradeReport {
     DowngradeRoute route;
 };
 enum class Creation { created, name_taken };
+enum class Replacement { replaced, missing, changed };
 enum class Removal { removed, absent };
 enum class LockHold { alone, shared };
 enum class LockStatus { held, released, invalidated, inherited };
@@ -427,6 +429,29 @@ struct CreationObservation {
     std::optional<PhysicalFile> attempted_identity;
     EntryObservation temporary;
     EntryObservation final_name;
+};
+struct ReplacementReport {
+    Replacement outcome;
+    std::optional<PhysicalFile> installed;
+};
+struct ReplacementObservation {
+    IoSubject attempted;
+    PhysicalFile expected;
+    std::optional<PhysicalFile> attempted_identity;
+    EntryObservation temporary;
+    EntryObservation final_name;
+};
+class ReplacementFailed : public std::runtime_error {
+    std::exception_ptr primary_;
+    std::vector<IoFailure> failures_;
+    ReplacementObservation observed_;
+public:
+    ReplacementFailed(std::exception_ptr primary, std::vector<IoFailure> failures, ReplacementObservation observed)
+        : std::runtime_error("file replacement failed"), primary_(std::move(primary)),
+          failures_(std::move(failures)), observed_(std::move(observed)) {}
+    std::exception_ptr primary() const noexcept { return primary_; }
+    std::span<const IoFailure> cleanup_failures() const noexcept { return failures_; }
+    const ReplacementObservation& observation() const noexcept { return observed_; }
 };
 class CreationFailed : public std::runtime_error {
   public:

@@ -127,3 +127,17 @@ New Files fixtures cover literal/native Unicode round trips, legacy decoding,
 near-match rejection, native/memory long-name publication and leftover identity.
 The shared source and platform checks still prohibit preprocessor conditionals.
 Post-fix Debug and Release both pass all 47 checks in each of the eleven listed environments. WSL Clang ASan/UBSan passes all 47 checks too. No test is skipped. Private GCI evidence: `20261117-101508-ypox19k5` (matrix) and `20261117-101719-ci20j2ef` (sanitizers), both using source `fddf803ef574`.
+
+## Shared sealed-repair extension, 17 November 2026
+
+Atomic staged replacement passes the complete **56/56** checks locally on
+Windows 11 x64 NTFS with MSVC 19.44 Debug (`build/replacement-agent`) and WSL
+x86_64 with GCC 14.3 Debug (`build/replacement-agent-wsl`). Tests include live
+read-only mapped old backing, exact expected-target revalidation, preparation
+and candidate-sync refusal, post-name barrier failure without deleting the
+installed name, owned cleanup facts and atomic old/new physical-name crash
+choices. Source rules, isolated headers and source/install consumers pass too.
+
+The new replacement route has not yet been revalidated on ReFS, Windows 10,
+macOS or Raspberry Pi. These local results do not extend the earlier GCI
+matrix above. See [the replacement contract](STAGED_REPLACEMENT_API.md).

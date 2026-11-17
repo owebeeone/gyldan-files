@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <cstdio>
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -232,6 +233,22 @@ Removal NativeOperations::remove(const folder_handle &folder, const std::filesys
         return Removal::absent;
     }
     native_error(IoFault::remove, folder->path / name);
+}
+Replacement NativeOperations::replace(const folder_handle& folder,
+    const std::filesystem::path& temporary, const std::filesystem::path& target,
+    PhysicalFile expected, const file_handle& candidate) {
+    try {
+        auto old = open_file(folder, target, {FileAccess::read_only});
+        if (physical(old) != expected) { return Replacement::changed; }
+    } catch (const NotFound&) { return Replacement::missing; }
+    auto owned = open_file(folder, temporary, {FileAccess::read_only});
+    if (physical(owned) != physical(candidate)) {
+        native_error(IoFault::replace_name, folder->path / temporary, ESTALE);
+    }
+    if (::renameat(folder->descriptor, temporary.c_str(), folder->descriptor, target.c_str()) != 0) {
+        native_error(IoFault::replace_name, folder->path / target);
+    }
+    return Replacement::replaced;
 }
 base::ByteCount NativeOperations::length(const file_handle &file) {
     struct stat status{};

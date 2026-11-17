@@ -35,6 +35,8 @@ struct NativeOperations {
     static file_handle create_file(const folder_handle &, const std::filesystem::path &);
     static Creation publish(const folder_handle &, const std::filesystem::path &,
                             const std::filesystem::path &);
+    static Replacement replace(const folder_handle&, const std::filesystem::path&,
+                               const std::filesystem::path&, PhysicalFile, const file_handle&);
     static Removal remove(const folder_handle &, const std::filesystem::path &);
     static NamespaceSyncReport sync_folder(const folder_handle &);
     static base::ByteCount length(const file_handle &);

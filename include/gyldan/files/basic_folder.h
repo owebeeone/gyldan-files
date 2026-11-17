@@ -121,6 +121,65 @@ template <class Ops> class BasicFolder {
     Removal remove(const FileName &name) {
         return Ops::remove(native_, name.native());
     }
+    template<class Prepare>
+        requires std::same_as<std::invoke_result_t<Prepare&, file&>, void>
+    ReplacementReport replace(const FileName& name, PhysicalFile expected, Prepare&& prepare) {
+        // The caller owns namespace exclusion. This is an expected-identity
+        // check, not a portable CAS against noncooperating external renames.
+        std::optional<file> prior;
+        try {
+            prior.emplace(open(name, {FileAccess::read_only}));
+            if (prior->physical() != expected) { return {Replacement::changed, {}}; }
+        } catch (const NotFound&) { return {Replacement::missing, {}}; }
+        auto temporary = detail::NameAccess::create(name, Ops::attempt(native_));
+        auto candidate = file(Ops::create_file(native_, temporary.native()),
+                              Ops::subject(native_, temporary.native()), FileAccess::read_write);
+        std::optional<PhysicalFile> identity;
+        bool removed_durably = false;
+        try {
+            identity = candidate.physical();
+            std::invoke(prepare, candidate);
+            candidate.sync();
+            const auto outcome = Ops::replace(native_, temporary.native(), name.native(), expected,
+                                               candidate.checked().native);
+            if (outcome != Replacement::replaced) {
+                const auto owned = observe(temporary.native());
+                if (owned.presence != EntryPresence::present || owned.observed_identity != identity) {
+                    throw IoError(IoFault::remove, std::make_error_code(std::errc::state_not_recoverable),
+                                    Ops::subject(native_, temporary.native()));
+                }
+                Ops::remove(native_, temporary.native());
+                removed_durably = sync().route == NamespaceSyncRoute::directory_barrier;
+                return {outcome, {}};
+            }
+            if (sync().route == NamespaceSyncRoute::post_name_file_required) { candidate.sync(); }
+            return {Replacement::replaced, identity};
+        } catch (...) {
+            const auto primary = std::current_exception();
+            std::vector<IoFailure> cleanup;
+            // Never remove/reinstall the final name. A failed barrier may
+            // follow a visible atomic replacement with unknown durability.
+            try {
+                const auto owned = observe(temporary.native());
+                if (owned.presence == EntryPresence::present && owned.observed_identity == identity) {
+                    Ops::remove(native_, temporary.native());
+                    removed_durably = sync().route == NamespaceSyncRoute::directory_barrier;
+                } else if (owned.presence != EntryPresence::absent) {
+                    cleanup.emplace_back(IoFault::remove, std::make_error_code(std::errc::state_not_recoverable),
+                                         Ops::subject(native_, temporary.native()));
+                }
+            } catch (const IoError& error) { cleanup.push_back(error.failure()); }
+              catch (const CleanupFailed& error) {
+                try { std::rethrow_exception(error.primary()); }
+                catch (const IoError& first) { cleanup.push_back(first.failure()); }
+                for (const auto& failure : error.cleanup_failures()) { cleanup.push_back(failure); }
+            }
+            ReplacementObservation observed{Ops::subject(native_, name.native()), expected, identity,
+                observe(temporary.native()), observe(name.native())};
+            if (removed_durably) { observed.temporary.durability = EntryDurability::confirmed; }
+            throw ReplacementFailed(primary, std::move(cleanup), std::move(observed));
+        }
+    }
     Removal remove(const TemporaryName &name) {
         return Ops::remove(native_, name.native());
     }

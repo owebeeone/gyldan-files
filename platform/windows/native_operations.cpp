@@ -280,6 +280,48 @@ Removal NativeOperations::remove(const folder_handle &folder, const std::filesys
     }
     return Removal::removed;
 }
+Replacement NativeOperations::replace(const folder_handle& folder,
+    const std::filesystem::path& temporary, const std::filesystem::path& target,
+    PhysicalFile expected, const file_handle& candidate) {
+    const auto destination = folder->path / target;
+    Handle old;
+    old.value = ::CreateFileW(destination.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        shares, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (old.value == INVALID_HANDLE_VALUE) {
+        const auto code = ::GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) { return Replacement::missing; }
+        fail(IoFault::replace_name, destination, code);
+    }
+    if (identify(old.value, destination) != expected) { return Replacement::changed; }
+    auto owned = open_file(folder, temporary, {FileAccess::read_only});
+    if (physical(owned) != physical(candidate)) {
+        fail(IoFault::replace_name, folder->path / temporary, ERROR_FILE_INVALID);
+    }
+    Handle source;
+    source.value = ::ReOpenFile(candidate->value, DELETE | FILE_READ_ATTRIBUTES, shares, 0);
+    if (source.value == INVALID_HANDLE_VALUE) { fail(IoFault::replace_name, folder->path / temporary); }
+    const auto filename_bytes = destination.native().size() * sizeof(wchar_t);
+    const auto bytes = offsetof(FILE_RENAME_INFO, FileName) + filename_bytes + sizeof(wchar_t);
+    if (bytes > std::numeric_limits<DWORD>::max()) {
+        throw base::InvalidArgument(base::ArgumentFault::result_does_not_fit);
+    }
+    std::vector<std::uint64_t> storage((bytes + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t), 0);
+    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
+    // FILE_RENAME_INFORMATION_EX documents this flag; the user-mode SDK
+    // omits its spelling even where FileRenameInfoEx accepts the value.
+    constexpr DWORD rename_ignore_readonly_attribute = 0x00000040;
+    info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+        | rename_ignore_readonly_attribute;
+    info->RootDirectory = nullptr;
+    info->FileNameLength = static_cast<DWORD>(filename_bytes);
+    std::memcpy(info->FileName, destination.native().data(), filename_bytes);
+    // The old attribute guard is never cleared. POSIX semantics retain old
+    // mapped backing; unsupported filesystems refuse without a rename gap.
+    if (!::SetFileInformationByHandle(source.value, FileRenameInfoEx, info, static_cast<DWORD>(bytes))) {
+        fail(IoFault::replace_name, destination);
+    }
+    return Replacement::replaced;
+}
 NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &) {
     return {NamespaceSyncRoute::post_name_file_required};
 }
