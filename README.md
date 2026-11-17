@@ -40,7 +40,20 @@ adapter. There is deliberately no memory-only substitute for native mappings.
 
 ## Build and test
 
-Use installed `gyldan-base`/`gyldan-testing` packages, or point
+Diagnostic output uses the separate `AppendFile` resource. It creates missing
+parent directories, opens for native atomic append, and writes each complete
+rendered record with one OS write. A short write throws `PartialAppend` with
+requested/written counts and is never retried as a second append. There is no
+implicit durability barrier. The POSIX and Windows implementations remain in
+their platform files; ordinary database `File::append` keeps its existing
+positioned-write contract.
+
+`folder.with_logger(channel)` returns a folder retaining that diagnostic route;
+opened/created files and their mappings keep it. Default folders are silent.
+The normal logging macros gate file/access/range/error field capture, while
+the diagnostic append sink itself has no logger and cannot recursively log.
+
+Use installed `gyldan-base`/`gyldan-log`/`gyldan-testing` packages, or point
 `GYLDAN_DEPENDENCY_ROOT` at a directory containing those repositories.
 
 ```sh

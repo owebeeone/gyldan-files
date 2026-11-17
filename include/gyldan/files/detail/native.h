@@ -23,6 +23,9 @@ struct NativeOperations {
         }
     };
     static ProcessIdentity process();
+    static std::uint64_t process_number() noexcept;
+    static file_handle open_append(const std::filesystem::path&);
+    static base::ByteCount append_once(const file_handle&, base::ByteView);
     static base::Uuid attempt(const folder_handle &);
     static base::Uuid uuid();
     static BootIdentity boot();

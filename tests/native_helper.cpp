@@ -12,6 +12,18 @@ int main(int argc, char **argv) {
             return 90;
         }
         const std::string action = argv[1];
+        if (action == "append-log") {
+            auto output = f::AppendFile::open(f::FolderPath::from_native(argv[2]), f::FileName::from_native("concurrent.log"));
+            const auto process = std::to_string(f::detail::NativeOperations::process_number());
+            std::cout << "ready" << std::endl;
+            std::string start;
+            std::getline(std::cin, start);
+            for (unsigned entry = 0; entry < 200; ++entry) {
+                const auto prefix = process + ":" + std::to_string(entry) + ":";
+                output.write(prefix + std::string(8192, static_cast<char>('a' + entry % 26)) + "\n");
+            }
+            return 0;
+        }
         if (action == "boot") {
             auto id = f::SystemBoot::current();
             std::ofstream out(argv[2], std::ios::binary);

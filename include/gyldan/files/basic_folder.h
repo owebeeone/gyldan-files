@@ -14,6 +14,7 @@ template <class Ops> class BasicFolder {
     friend class BasicFolders<Ops>;
     friend class BasicLock<Ops>;
     typename Ops::folder_handle native_;
+    log::Channel logger_;
     explicit BasicFolder(typename Ops::folder_handle native) : native_(std::move(native)) {}
     EntryObservation observe(const std::filesystem::path &name) const noexcept {
         try {
@@ -29,6 +30,12 @@ template <class Ops> class BasicFolder {
   public:
     using file = BasicFile<Ops>;
     using lock = BasicLock<Ops>;
+    BasicFolder with_logger(log::Channel logger) const {
+        auto result = *this;
+        result.logger_ = std::move(logger);
+        return result;
+    }
+    log::Channel logger() const { return logger_; }
     std::vector<FileName> entries() const {
         std::vector<FileName> result;
         for (const auto &name : Ops::entries(native_)) {
@@ -49,12 +56,21 @@ template <class Ops> class BasicFolder {
         return result;
     }
     file open(const FileName &name, OpenOptions options = {}) {
-        return file(Ops::open_file(native_, name.native(), options),
-                    Ops::subject(native_, name.native()), options.access);
+        GYLDAN_LOG_DEBUG(logger_, "file.open_requested", "file", name.native().string(), "access", options.access);
+        try {
+            auto result = file(Ops::open_file(native_, name.native(), options),
+                        Ops::subject(native_, name.native()), options.access, logger_);
+            GYLDAN_LOG_DEBUG(logger_, "file.open_completed", "file", name.native().string(), "access", options.access);
+            return result;
+        } catch (const IoError& error) {
+            GYLDAN_LOG_ERROR(logger_, "file.open_failed", "file", name.native().string(),
+                "access", options.access, "os_error", error.code().value(), "error_category", error.code().category().name());
+            throw;
+        }
     }
     file open(const TemporaryName &name) {
         return file(Ops::open_file(native_, name.native(), {FileAccess::read_only}),
-                    Ops::subject(native_, name.native()), FileAccess::read_only);
+                    Ops::subject(native_, name.native()), FileAccess::read_only, logger_);
     }
     PhysicalFile physical(const TemporaryName &name) const {
         return Ops::physical(Ops::open_file(native_, name.native(), {FileAccess::read_only}));
@@ -67,7 +83,7 @@ template <class Ops> class BasicFolder {
     std::invoke_result_t<Prepare&, file&> with_temporary_file(const FileName& target, Prepare&& prepare) {
         auto temporary = detail::NameAccess::create(target, Ops::attempt(native_));
         auto candidate = file(Ops::create_file(native_, temporary.native()),
-                              Ops::subject(native_, temporary.native()), FileAccess::read_write);
+                              Ops::subject(native_, temporary.native()), FileAccess::read_write, logger_);
         std::optional<PhysicalFile> identity;
         std::optional<typename Ops::file_handle> ownership;
         bool cleanup_attempted = false;
@@ -119,7 +135,7 @@ template <class Ops> class BasicFolder {
     Creation create(const FileName &name, Prepare &&prepare) {
         auto temporary = detail::NameAccess::create(name, Ops::attempt(native_));
         auto candidate = file(Ops::create_file(native_, temporary.native()),
-                              Ops::subject(native_, temporary.native()), FileAccess::read_write);
+                              Ops::subject(native_, temporary.native()), FileAccess::read_write, logger_);
         bool published = false;
         std::optional<PhysicalFile> identity;
         bool removed_durably = false;
@@ -188,7 +204,7 @@ template <class Ops> class BasicFolder {
         } catch (const NotFound&) { return {Replacement::missing, {}}; }
         auto temporary = detail::NameAccess::create(name, Ops::attempt(native_));
         auto candidate = file(Ops::create_file(native_, temporary.native()),
-                              Ops::subject(native_, temporary.native()), FileAccess::read_write);
+                              Ops::subject(native_, temporary.native()), FileAccess::read_write, logger_);
         std::optional<PhysicalFile> identity;
         bool removed_durably = false;
         try {

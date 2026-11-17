@@ -101,6 +101,30 @@ struct NativeFolder : Handle {
 struct NativeLock : Handle {
     std::filesystem::path path;
 };
+std::uint64_t NativeOperations::process_number() noexcept {
+    return static_cast<std::uint64_t>(::GetCurrentProcessId());
+}
+NativeOperations::file_handle NativeOperations::open_append(const std::filesystem::path& path) {
+    std::error_code error;
+    if (!path.parent_path().empty()) { std::filesystem::create_directories(path.parent_path(), error); }
+    if (error) { throw IoError(IoFault::make_folder, error, IoSubject::folder(path.parent_path())); }
+    auto file = std::make_shared<NativeFile>();
+    file->path = path;
+    file->value = ::CreateFileW(extended_path(path).c_str(), FILE_APPEND_DATA | SYNCHRONIZE,
+        shares, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file->value == INVALID_HANDLE_VALUE) { fail(IoFault::open_file, path); }
+    return file;
+}
+base::ByteCount NativeOperations::append_once(const file_handle& file, base::ByteView bytes) {
+    if (bytes.size() > std::numeric_limits<DWORD>::max()) {
+        fail(IoFault::append, file->path, ERROR_FILE_TOO_LARGE);
+    }
+    DWORD written = 0;
+    if (!::WriteFile(file->value, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) {
+        fail(IoFault::append, file->path);
+    }
+    return base::ByteCount::bytes(written);
+}
 ProcessIdentity NativeOperations::process() {
     return IdentityAccess::process({2, ::GetCurrentProcessId()});
 }

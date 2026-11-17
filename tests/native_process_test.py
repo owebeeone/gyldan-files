@@ -52,6 +52,31 @@ def stop(proc):
 with tempfile.TemporaryDirectory(prefix='gyldan-files-') as temp:
     root = Path(temp)
     verify_filesystem(root)
+    writers = [child('append-log', root/'created'/'logs') for _ in range(4)]
+    try:
+        for writer in writers:
+            assert writer.stdout.readline().strip() == b'ready'
+        for writer in writers:
+            writer.stdin.write(b'go\n')
+            writer.stdin.flush()
+        for writer in writers:
+            out, err = writer.communicate(timeout=30)
+            assert writer.returncode == 0, (out, err)
+        lines = (root/'created'/'logs'/'concurrent.log').read_bytes().splitlines()
+        assert len(lines) == 800
+        seen = set()
+        for line in lines:
+            pid, ordinal, body = line.split(b':', 2)
+            number = int(ordinal)
+            assert body == bytes([ord('a') + number % 26]) * 8192
+            assert (pid, number) not in seen
+            seen.add((pid, number))
+        assert len({pid for pid, number in seen}) == 4
+    finally:
+        for writer in writers:
+            if writer.poll() is None:
+                writer.kill()
+                writer.communicate(timeout=10)
     first = held('lock', root)
     for action in ('lock', 'shared'):
         rival = child(action, root)

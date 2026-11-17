@@ -225,6 +225,30 @@ NativeOperations::file_handle NativeOperations::create_file(const folder_handle 
                                                             const std::filesystem::path &name) {
     return open_native(folder, name, O_RDWR | O_CREAT | O_EXCL, IoFault::create_temporary);
 }
+std::uint64_t NativeOperations::process_number() noexcept {
+    return static_cast<std::uint64_t>(::getpid());
+}
+NativeOperations::file_handle NativeOperations::open_append(const std::filesystem::path& path) {
+    std::error_code error;
+    if (!path.parent_path().empty()) { std::filesystem::create_directories(path.parent_path(), error); }
+    if (error) { throw IoError(IoFault::make_folder, error, IoSubject::folder(path.parent_path())); }
+    auto file = std::make_shared<NativeFile>();
+    file->path = path;
+    do { file->descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644); }
+    while (file->descriptor < 0 && errno == EINTR);
+    if (file->descriptor < 0) { native_error(IoFault::open_file, path); }
+    return file;
+}
+base::ByteCount NativeOperations::append_once(const file_handle& file, base::ByteView bytes) {
+    if (bytes.size() > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max())) {
+        native_error(IoFault::append, file->path, EOVERFLOW);
+    }
+    ssize_t result;
+    do { result = ::write(file->descriptor, bytes.data(), bytes.size()); }
+    while (result < 0 && errno == EINTR); // No bytes were transferred on EINTR.
+    if (result < 0) { native_error(IoFault::append, file->path); }
+    return base::ByteCount::bytes(static_cast<std::uint64_t>(result));
+}
 Removal NativeOperations::remove(const folder_handle &folder, const std::filesystem::path &name) {
     if (::unlinkat(folder->descriptor, name.c_str(), 0) == 0) {
         return Removal::removed;
