@@ -1,8 +1,57 @@
 # gyldan-files validation report
 
+## Current Shared-handoff provider evidence
+
+Audit updated 18 November 2026. The archived standalone Files suite passed
+**67 tests in Debug and 67 in Release on all eleven normal profiles**:
+Windows 10 and 11 on NTFS/ReFS, WSL GCC 14.3.0 and Clang 18.1.8 on ext4,
+native ARM64 macOS, x86-64 macOS through Rosetta, and native ARM64 Raspberry Pi
+GCC 14.2.0 with ext4, XFS and Btrfs fixtures. The audit accepted **22 fresh
+JUnit files and 1,474 tests**, with zero failures, errors or skips. Rosetta
+executes on Apple Silicon, not separate native Intel hardware; the current Mac
+profiles do not assert a filesystem type.
+
+Pi primary builds ran once per configuration on XFS. The same verified primary
+artifacts then executed the **complete unfiltered Debug and Release CTest suite
+on actual ext4 and Btrfs fixtures**; these are runtime filesystem qualifications,
+not separate primary compilations. Source rules and both consumer tests run in
+every phase, including their normal nested configure/build/test checks. The
+proofs bind source, compiler, flags, primary binaries, installed-file origins
+and before/after hashes, with separate fresh XML for every execution.
+
+Pi work ran serially with one compiler/test job, Debug `-g1` symbols and
+assertions retained, no `-pipe`, and compiler intermediates/build caches on
+XFS. Runtime `TMPDIR` and the expected-filesystem variable select the real
+ext4/XFS/Btrfs mount; no other effective compiler/runtime environment changes
+are admitted. Process-only descriptor limits are recorded (actual soft 4096,
+hard 524288); no global limit was changed. The pinned private toolchain SHA is
+`2cdcbd014362a63ddc4a1cf04d7d0a88f8c63e1cb69857cf2e52423bf7889958`.
+
+These results qualify the immutable 18-repository, 697-file source capsule
+`bfdf2b78bf05ebbffd1ba30e2c9b8b59fcc452be6136c0425558627db8f5366a`, capture
+`20261117-192820-i3ens2ni`. Non-Pi evidence is under
+`~/.gci/runs/providers-non-pi-akd661_k/gyldan-files/`; Pi evidence is under
+`~/.gci/runs/providers-pi-reuse-20261117-233713-_m_b9jvb/gyldan-files/`.
+The independent aggregate audit is
+`gyldan-shared/build/private.gci/audits/providers-BFDF-final-01/qualification.json`:
+**88 XML files, 5,918 tests, zero failures, errors or skips** across the four
+providers. All 615 entries in the 17 non-Shared members are byte/mode-identical
+to Shared D and the one-test-only derived Shared E capsule. The exact hashes,
+projection and matrix are in
+[Shared validation](../../gyldan-shared/dev-docs/Validation.md#standalone-provider-gci).
+
+Later workspace logging/dependency edits are **not qualified by these archived
+results**. Earlier Pi or sanitizer results below retain their checkpoint scope;
+no current provider sanitizer result is claimed here. Windows durable recursive
+directory creation remains an explicit Files capability limit; tests using
+precreated directories do not remove it. Controlled faults/process exits do
+not establish device power-cut survival. No GitHub Actions were run or checked.
+
+## Earlier checkpoint evidence
+
 17 November 2026.
 
-## Result and scope
+### Result and scope
 
 The functional validation matrix passes on eleven environments in Debug and
 Release. Each build passes 47 CTest checks, including native file operations,
@@ -14,7 +63,7 @@ Clang AddressSanitizer and UndefinedBehaviorSanitizer also pass all 47 checks
 on Linux ext4. These results establish the functional coverage below; they do
 not constitute complete acceptance of every durability requirement.
 
-## Environment matrix
+### Environment matrix
 
 | Operating system | Architecture | Compiler | Filesystem | Debug | Release |
 | --- | --- | --- | --- | --- | --- |
@@ -40,7 +89,7 @@ Filesystem-specific profiles select both build and test storage; the native
 process suite independently verifies ReFS, ext4, XFS and Btrfs expectations.
 The Rosetta result is execution on Apple Silicon, not separate Intel hardware.
 
-## Validated behavior
+### Validated behavior
 
 | Area | Checks |
 | --- | --- |
@@ -63,7 +112,7 @@ establish every kernel, driver or device failure path. Mapping tests cover
 separate views and helper-process writes; broader concurrent multi-process
 mapping stress remains acceptance work.
 
-## Acceptance limitations
+### Acceptance limitations
 
 1. **Windows durable recursive directory creation remains unsupported.**
    FILES-25/26 require a durability guarantee that the selected post-name-file
@@ -87,7 +136,7 @@ mapping stress remains acceptance work.
 Requirements are unchanged. Functional results do not weaken the outstanding
 acceptance criteria or establish that a missing native route is impossible.
 
-## Evidence and configuration
+### Evidence and configuration
 
 GCI records compiler identities and versions, build configurations, test
 results, source snapshots and detailed logs. The validation captures have
@@ -104,7 +153,7 @@ Primary platform references: [MoveFileEx](https://learn.microsoft.com/en-us/wind
 [MapViewOfFile3](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile3),
 and [NtQuerySystemInformation compatibility notice](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation).
 
-## Catalog integration follow-up
+### Catalog integration follow-up
 
 Catalog testing exposed a Files staging-name expansion bug. The fix is part
 of the catalog work authorized on 17 November:
@@ -128,7 +177,7 @@ near-match rejection, native/memory long-name publication and leftover identity.
 The shared source and platform checks still prohibit preprocessor conditionals.
 Post-fix Debug and Release both pass all 47 checks in each of the eleven listed environments. WSL Clang ASan/UBSan passes all 47 checks too. No test is skipped. Private GCI evidence: `20261117-101508-ypox19k5` (matrix) and `20261117-101719-ci20j2ef` (sanitizers), both using source `fddf803ef574`.
 
-## Shared sealed-repair extension, 17 November 2026
+### Shared sealed-repair extension, 17 November 2026
 
 Atomic staged replacement passes the complete **56/56** checks locally on
 Windows 11 x64 NTFS with MSVC 19.44 Debug (`build/replacement-agent`) and WSL
@@ -142,7 +191,7 @@ The new replacement route has not yet been revalidated on ReFS, Windows 10,
 macOS or Raspberry Pi. These local results do not extend the earlier GCI
 matrix above. See [the replacement contract](STAGED_REPLACEMENT_API.md).
 
-## Private temporary-file extension, 17 November 2026
+### Private temporary-file extension, 17 November 2026
 
 The complete **63/63** checks pass on Windows 11 x64 NTFS with MSVC 19.44
 Debug (`build/replacement-agent`) and WSL x86_64 with GCC 14.3 Debug
@@ -159,7 +208,7 @@ include isolated headers, source rules and source/install consumers. The new
 temporary route still needs the remaining native GCI environments; these local
 results do not extend the earlier matrix.
 
-## Explicit file pins, 17 November 2026
+### Explicit file pins, 17 November 2026
 
 The complete **67/67** checks pass on Windows 11 x64 NTFS with MSVC 19.44
 Release, warnings treated as errors (`build/replacement-agent`), and WSL

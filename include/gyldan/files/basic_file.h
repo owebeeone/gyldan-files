@@ -130,14 +130,14 @@ template <class Ops> class BasicFile {
         auto &s = checked();
         std::lock_guard guard(s.sync_mutex);
         writable(s);
-        GYLDAN_LOG_DEBUG(s.logger, "file.sync_requested", "file", s.subject.path()->get().string(), "access", s.access);
+        GYLDAN_LOG_DEBUG(s.logger, "file.sync_requested", "file", diagnostic_path(s.subject.path()->get()), "access", s.access);
         try {
             const auto result = Ops::sync_file(s.native);
-            GYLDAN_LOG_DEBUG(s.logger, "file.sync_completed", "file", s.subject.path()->get().string(), "route", result.route);
+            GYLDAN_LOG_DEBUG(s.logger, "file.sync_completed", "file", diagnostic_path(s.subject.path()->get()), "route", result.route);
             return result;
         } catch (const IoError &error) {
             s.poisoned = true;
-            GYLDAN_LOG_ERROR(s.logger, "file.sync_failed", "file", s.subject.path()->get().string(),
+            GYLDAN_LOG_ERROR(s.logger, "file.sync_failed", "file", diagnostic_path(s.subject.path()->get()),
                 "access", s.access, "os_error", error.code().value(), "error_category", error.code().category().name());
             throw;
         }
@@ -248,7 +248,7 @@ template <class Ops> class BasicFile {
   private:
     static void write_all(State &s, base::ByteOffset at, base::ByteView bytes, IoFault operation) {
         std::size_t done = 0;
-        GYLDAN_LOG_TRACE(s.logger, "file.write_requested", "file", s.subject.path()->get().string(),
+        GYLDAN_LOG_TRACE(s.logger, "file.write_requested", "file", diagnostic_path(s.subject.path()->get()),
             "operation", operation, "access", s.access, "offset", detail::raw(at), "length", bytes.size());
         try {
             while (done < bytes.size()) {
@@ -259,7 +259,7 @@ template <class Ops> class BasicFile {
                 done += static_cast<std::size_t>(detail::raw(written));
             }
         } catch (const IoError& error) {
-            GYLDAN_LOG_ERROR(s.logger, "file.write_failed", "file", s.subject.path()->get().string(),
+            GYLDAN_LOG_ERROR(s.logger, "file.write_failed", "file", diagnostic_path(s.subject.path()->get()),
                 "operation", operation, "access", s.access, "offset", detail::raw(at), "length", bytes.size(),
                 "bytes_written", done, "os_error", error.code().value(), "error_category", error.code().category().name());
             throw;

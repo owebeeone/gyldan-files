@@ -56,14 +56,14 @@ template <class Ops> class BasicFolder {
         return result;
     }
     file open(const FileName &name, OpenOptions options = {}) {
-        GYLDAN_LOG_DEBUG(logger_, "file.open_requested", "file", name.native().string(), "access", options.access);
+        GYLDAN_LOG_DEBUG(logger_, "file.open_requested", "file", diagnostic_path(name.native()), "access", options.access);
         try {
             auto result = file(Ops::open_file(native_, name.native(), options),
                         Ops::subject(native_, name.native()), options.access, logger_);
-            GYLDAN_LOG_DEBUG(logger_, "file.open_completed", "file", name.native().string(), "access", options.access);
+            GYLDAN_LOG_DEBUG(logger_, "file.open_completed", "file", diagnostic_path(name.native()), "access", options.access);
             return result;
         } catch (const IoError& error) {
-            GYLDAN_LOG_ERROR(logger_, "file.open_failed", "file", name.native().string(),
+            GYLDAN_LOG_ERROR(logger_, "file.open_failed", "file", diagnostic_path(name.native()),
                 "access", options.access, "os_error", error.code().value(), "error_category", error.code().category().name());
             throw;
         }

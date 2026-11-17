@@ -81,7 +81,7 @@ template <class Ops> class BasicMapping {
     static BasicMapping map(BasicFile<Ops> &file, base::Alignment alignment, MappingAccess access,
                             AddressLimit limit = AddressLimit::none()) {
         auto &original = file.checked();
-        GYLDAN_LOG_DEBUG(original.logger, "file.map_requested", "file", original.subject.path()->get().string(),
+        GYLDAN_LOG_DEBUG(original.logger, "file.map_requested", "file", diagnostic_path(original.subject.path()->get()),
             "file_access", original.access, "mapping_access", access);
         std::lock_guard guard(original.sync_mutex);
         const auto length = Ops::length(original.native);
@@ -99,7 +99,7 @@ template <class Ops> class BasicMapping {
         state->access = access;
         try { state->region = Ops::map_file(original.native, alignment, access, limit); }
         catch (const IoError& error) {
-            GYLDAN_LOG_ERROR(original.logger, "file.map_failed", "file", original.subject.path()->get().string(),
+            GYLDAN_LOG_ERROR(original.logger, "file.map_failed", "file", diagnostic_path(original.subject.path()->get()),
                 "file_access", original.access, "mapping_access", access, "os_error", error.code().value(),
                 "error_category", error.code().category().name());
             throw;
@@ -131,7 +131,7 @@ template <class Ops> class BasicMapping {
             throw InvalidMappingUse(MappingUseFault::sync_failed);
         }
         SyncReport report{SyncRoute::device_barrier};
-        GYLDAN_LOG_DEBUG(file.logger, "file.mapping_sync_requested", "file", file.subject.path()->get().string(),
+        GYLDAN_LOG_DEBUG(file.logger, "file.mapping_sync_requested", "file", diagnostic_path(file.subject.path()->get()),
             "file_access", file.access, "mapping_access", state_->access,
             "offset", detail::raw(from), "length", detail::raw(count));
         try {
@@ -144,13 +144,13 @@ template <class Ops> class BasicMapping {
             }
         } catch (const IoError &error) {
             state_->poisoned = true;
-            GYLDAN_LOG_ERROR(file.logger, "file.mapping_sync_failed", "file", file.subject.path()->get().string(),
+            GYLDAN_LOG_ERROR(file.logger, "file.mapping_sync_failed", "file", diagnostic_path(file.subject.path()->get()),
                 "file_access", file.access, "mapping_access", state_->access, "operation", error.fault(),
                 "offset", detail::raw(from), "length", detail::raw(count), "os_error", error.code().value(),
                 "error_category", error.code().category().name());
             throw IoError(error.fault(), error.code(), file.subject);
         }
-        GYLDAN_LOG_DEBUG(file.logger, "file.mapping_sync_completed", "file", file.subject.path()->get().string(),
+        GYLDAN_LOG_DEBUG(file.logger, "file.mapping_sync_completed", "file", diagnostic_path(file.subject.path()->get()),
             "route", report.route);
         std::lock_guard callback(state_->observer->mutex);
         if (state_->observer->callback) {
@@ -169,7 +169,7 @@ template <class Ops> class BasicMapping {
             Ops::protect(state_->region);
         } catch (const IoError &error) {
             GYLDAN_LOG_ERROR(state_->file->logger, "file.mapping_protect_failed",
-                "file", state_->file->subject.path()->get().string(), "os_error", error.code().value(),
+                "file", diagnostic_path(state_->file->subject.path()->get()), "os_error", error.code().value(),
                 "error_category", error.code().category().name());
             throw IoError(error.fault(), error.code(), state_->file->subject);
         }
