@@ -74,7 +74,7 @@ template <class Ops> class BasicMapping {
     BasicMapping &operator=(BasicMapping &&) noexcept = default;
     BasicMapping(const BasicMapping &) = delete;
     BasicMapping &operator=(const BasicMapping &) = delete;
-    static base::ByteCount unit() noexcept {
+    static constexpr base::ByteCount unit() noexcept {
         return base::ByteCount::kibibytes(64);
     }
     static BasicMapping map(BasicFile<Ops> &file, base::Alignment alignment, MappingAccess access,
