@@ -7,6 +7,8 @@ struct NativeFile;
 struct NativeFolder;
 struct NativeLock;
 
+enum class IdentityPruning { unchanged, pruned };
+
 struct NativeRegion {
     std::shared_ptr<void> owner;
     std::byte *address = nullptr;
@@ -39,6 +41,7 @@ struct NativeOperations {
     static Creation mkdir(const environment &, const std::filesystem::path &);
     static IoSubject subject(const folder_handle &, const std::filesystem::path &);
     static std::vector<std::filesystem::path> entries(const folder_handle &);
+    static IdentityPruning prune_expired_identities();
     static file_handle open_file(const folder_handle &, const std::filesystem::path &, OpenOptions);
     static file_handle create_file(const folder_handle &, const std::filesystem::path &);
     static Creation publish(const folder_handle &, const std::filesystem::path &,

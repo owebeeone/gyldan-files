@@ -75,6 +75,11 @@ and a power loss can be simulated exactly.
   of bytes that remain in the file.
 - **FILES-14.** A file can be identified physically, so that two paths to one
   file are known to be the same file and a copy is known to be another.
+  At the end of a Catalog rescan, Files prunes expired entries from its
+  process-local native identity registry. Cleanup uses the registry's
+  synchronization and weak-reference lifetime checks. It preserves shared
+  identity state for every live reference and requires no additional
+  filesystem queries.
 - **FILES-15.** Cutting a file to a length greater than its own leaves the
   file as it is, on disk and in memory alike. Cutting never lengthens a file.
 - **FILES-16.** Where a file system does not offer the call that reaches the

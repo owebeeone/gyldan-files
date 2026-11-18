@@ -97,6 +97,13 @@ void prepare_process() {
 }
 } // namespace
 
+IdentityPruning NativeOperations::prune_expired_identities() {
+    const std::lock_guard guard(identity_mutex);
+    return std::erase_if(identities, [](const auto &entry) { return entry.second.expired(); }) == 0
+               ? IdentityPruning::unchanged
+               : IdentityPruning::pruned;
+}
+
 struct NativeFile {
     int descriptor = -1;
     std::filesystem::path path;

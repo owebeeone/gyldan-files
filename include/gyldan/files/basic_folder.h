@@ -57,6 +57,12 @@ template <class Ops> class BasicFolder {
         return result;
     }
 
+    void prune_expired_identities() const
+        requires requires { Ops::prune_expired_identities(); }
+    {
+        Ops::prune_expired_identities();
+    }
+
     std::vector<Leftover> leftovers() const {
         std::vector<Leftover> result;
         for (const auto &name : Ops::entries(native_)) {

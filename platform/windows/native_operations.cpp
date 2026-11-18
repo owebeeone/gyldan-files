@@ -106,6 +106,13 @@ std::filesystem::path extended_path(const std::filesystem::path &path) {
 }
 } // namespace
 
+IdentityPruning NativeOperations::prune_expired_identities() {
+    const std::lock_guard guard(identities_mutex);
+    return std::erase_if(identities, [](const auto &entry) { return entry.second.expired(); }) == 0
+               ? IdentityPruning::unchanged
+               : IdentityPruning::pruned;
+}
+
 struct NativeFile : Handle {
     std::filesystem::path path;
     std::mutex position;
