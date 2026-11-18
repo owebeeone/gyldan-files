@@ -413,18 +413,22 @@ NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &) {
     return {NamespaceSyncRoute::post_name_file_required};
 }
 
-NamespaceSyncReport NativeOperations::sync_directory(const folder_handle &folder) {
+NamespaceSyncReport NativeOperations::sync_directory(const folder_handle &folder,
+                                                     DirectoryCreationPolicy policy) {
     std::array<wchar_t, 64> filesystem{};
     if (!::GetVolumeInformationByHandleW(folder->value, nullptr, 0, nullptr, nullptr, nullptr,
                                          filesystem.data(),
                                          static_cast<DWORD>(filesystem.size()))) {
         fail(IoFault::sync_folder, folder->path);
     }
-    if (std::wstring_view(filesystem.data()) != L"NTFS") {
+    const std::wstring_view filesystem_name(filesystem.data());
+    const bool best_effort_refs =
+        filesystem_name == L"ReFS" && policy == DirectoryCreationPolicy::allow_best_effort;
+    if (filesystem_name != L"NTFS" && !best_effort_refs) {
         return {NamespaceSyncRoute::post_name_file_required};
     }
 
-    // A remote share can report NTFS as its server filesystem. Qualify the
+    // A remote share can report NTFS or ReFS as its server filesystem. Qualify the
     // opened directory's device, without resolving its path a second time.
     struct DeviceInformation {
         ULONG type;
@@ -485,7 +489,8 @@ NamespaceSyncReport NativeOperations::sync_directory(const folder_handle &folder
     if (!::FlushFileBuffers(writable.value)) {
         fail(IoFault::sync_folder, folder->path);
     }
-    return {NamespaceSyncRoute::directory_barrier};
+    return {best_effort_refs ? NamespaceSyncRoute::best_effort_refs
+                             : NamespaceSyncRoute::directory_barrier};
 }
 
 base::ByteCount NativeOperations::length(const file_handle &file) {

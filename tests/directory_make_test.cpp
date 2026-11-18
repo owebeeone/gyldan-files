@@ -104,6 +104,17 @@ struct UnsupportedDirectories : RecordingDirectories {
     }
 };
 
+struct RefsDirectories : RecordingDirectories {
+    static f::NamespaceSyncReport sync_directory(const folder_handle &folder,
+                                                 f::DirectoryCreationPolicy policy) {
+        if (policy == f::DirectoryCreationPolicy::required) {
+            return {f::NamespaceSyncRoute::post_name_file_required};
+        }
+        check(f::IoFault::sync_folder, folder->node->path);
+        return {f::NamespaceSyncRoute::best_effort_refs};
+    }
+};
+
 using Folders = f::BasicFolders<RecordingDirectories>;
 
 class DirectoryMake : public ::testing::Test {
@@ -171,6 +182,21 @@ TEST_F(DirectoryMake, FreshAncestorsBecomeDurableDeepestFirst) {
     EXPECT_EQ(calls(f::IoFault::list), (std::vector<Path>{"/a/b", "/a", "/"}));
     EXPECT_EQ(calls(f::IoFault::open_folder), (std::vector<Path>{"/a/b", "/a", "/", "/a/b/c"}));
     expect_repaired(folders);
+}
+
+TEST_F(DirectoryMake, RefsOptInFlushesTheSameParentsInBothPasses) {
+    f::BasicFolders<RefsDirectories> folders;
+    expect_failure([&] { folders.make(path()); }, f::IoFault::sync_folder, "/a/b",
+                   std::errc::operation_not_supported);
+    auto prepared = folders.prepare(path(), f::DirectoryCreationPolicy::allow_best_effort);
+    ASSERT_TRUE(prepared.finish_best_effort);
+    EXPECT_EQ(calls(f::IoFault::sync_folder), (std::vector<Path>{"/a/b", "/a", "/", "/a/b/c"}));
+    RecordingDirectories::script.calls.clear();
+    prepared.finish_best_effort();
+    EXPECT_EQ(calls(f::IoFault::sync_folder), (std::vector<Path>{"/a/b/c", "/a/b", "/a", "/"}));
+    fail(f::IoFault::sync_folder, "/a/b", std::errc::io_error);
+    expect_failure([&] { prepared.finish_best_effort(); }, f::IoFault::sync_folder, "/a/b",
+                   std::errc::io_error);
 }
 
 TEST_F(DirectoryMake, EveryInterruptedCreationCanBeRetriedWithoutInventingDurability) {

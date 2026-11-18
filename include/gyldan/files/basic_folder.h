@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <gyldan/files/basic_file.h>
 
 namespace gyldan::files {
@@ -386,16 +387,40 @@ template <class Ops> class BasicFolder {
     }
 };
 
+template <class Folder> struct PreparedFolder {
+    Folder folder;
+    // Present only when the first pass used the ReFS best-effort route.
+    std::function<void()> finish_best_effort{};
+};
+
 template <class Ops> class BasicFolders {
     typename Ops::environment environment_ = Ops::environment::make();
 
-    static NamespaceSyncReport sync_directory(const typename Ops::folder_handle &parent) {
+    static constexpr bool supports_creation_policy =
+        requires(const typename Ops::folder_handle &directory, DirectoryCreationPolicy policy) {
+            Ops::sync_directory(directory, policy);
+        };
+
+    static NamespaceSyncReport sync_directory(const typename Ops::folder_handle &parent,
+                                              DirectoryCreationPolicy policy) {
         // Recursive directory creation needs a directory barrier even where
         // ordinary file publication uses a post-name file flush instead.
-        if constexpr (requires { Ops::sync_directory(parent); }) {
+        if constexpr (supports_creation_policy) {
+            return Ops::sync_directory(parent, policy);
+        } else if constexpr (requires { Ops::sync_directory(parent); }) {
             return Ops::sync_directory(parent);
         } else {
             return Ops::sync_folder(parent);
+        }
+    }
+
+    static void finish_directory(const typename Ops::folder_handle &directory,
+                                 const std::filesystem::path &path) {
+        if (sync_directory(directory, DirectoryCreationPolicy::allow_best_effort).route ==
+            NamespaceSyncRoute::post_name_file_required) {
+            throw IoError(IoFault::sync_folder,
+                          std::make_error_code(std::errc::operation_not_supported),
+                          IoSubject::folder(path));
         }
     }
 
@@ -407,6 +432,10 @@ template <class Ops> class BasicFolders {
     }
 
     folder make(const FolderPath &path) {
+        return prepare(path, DirectoryCreationPolicy::required).folder;
+    }
+
+    PreparedFolder<folder> prepare(const FolderPath &path, DirectoryCreationPolicy policy) {
         const auto absolute = Ops::absolute(environment_, path.native());
         std::vector<std::pair<std::filesystem::path, bool>> visited;
         auto current = absolute.root_path();
@@ -414,6 +443,7 @@ template <class Ops> class BasicFolders {
             current /= component;
             visited.emplace_back(current, Ops::mkdir(environment_, current) == Creation::created);
         }
+        std::vector<std::pair<typename Ops::folder_handle, std::filesystem::path>> best_effort;
         bool repair = true;
         for (auto it = visited.rbegin(); it != visited.rend(); ++it) {
             if (!it->second && !repair) {
@@ -422,7 +452,11 @@ template <class Ops> class BasicFolders {
             typename Ops::folder_handle parent;
             try {
                 parent = Ops::open_folder(environment_, it->first.parent_path());
-                if (sync_directory(parent).route != NamespaceSyncRoute::directory_barrier) {
+                const auto route = sync_directory(parent, policy).route;
+                if (route == NamespaceSyncRoute::best_effort_refs &&
+                    policy == DirectoryCreationPolicy::allow_best_effort) {
+                    best_effort.emplace_back(parent, it->first.parent_path());
+                } else if (route != NamespaceSyncRoute::directory_barrier) {
                     throw IoError(IoFault::sync_folder,
                                   std::make_error_code(std::errc::operation_not_supported),
                                   IoSubject::folder(it->first.parent_path()));
@@ -436,7 +470,21 @@ template <class Ops> class BasicFolders {
             }
             repair = Ops::entries(parent).size() == 1;
         }
-        return folder(Ops::open_folder(environment_, absolute));
+        auto target = Ops::open_folder(environment_, absolute);
+        if constexpr (supports_creation_policy) {
+            if (!best_effort.empty()) {
+                // Check the actual catalog too before publication, including when the
+                // path resolves through a mount point. Retain all original identities.
+                finish_directory(target, absolute);
+                return {folder(target), [target, absolute, directories = std::move(best_effort)] {
+                            finish_directory(target, absolute);
+                            for (const auto &[parent, path] : directories) {
+                                finish_directory(parent, path);
+                            }
+                        }};
+            }
+        }
+        return {folder(std::move(target))};
     }
 
     auto &faults() noexcept

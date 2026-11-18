@@ -28,7 +28,8 @@ NamespaceSyncReport NativeOperations::sync_folder(const folder_handle &folder) {
     return {NamespaceSyncRoute::directory_barrier};
 }
 
-NamespaceSyncReport NativeOperations::sync_directory(const folder_handle &folder) {
+NamespaceSyncReport NativeOperations::sync_directory(const folder_handle &folder,
+                                                     DirectoryCreationPolicy) {
     return sync_folder(folder);
 }
 
