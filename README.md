@@ -53,6 +53,23 @@ opened/created files and their mappings keep it. Default folders are silent.
 The normal logging macros gate file/access/range/error field capture, while
 the diagnostic append sink itself has no logger and cannot recursively log.
 
+`BasicLock` accepts the same named `LockOptions` on every platform. Each
+offset selects one independent byte, including beyond the end of an empty
+lock file. The original constructor selects byte zero.
+
+```cpp
+files::DiskLock::name_type key(folder, lock_name);
+files::DiskLock reader(key, files::LockOptions{
+    .hold = files::LockHold::shared,
+    .offset = base::ByteOffset::at(1),
+    .access = files::FileAccess::read_only,
+});
+```
+
+Read-only acquisition requires an existing file and a shared hold. Keep
+opens of operational lock files within the Gyldan Files API so POSIX can
+retain any descriptor whose closure would release another active hold.
+
 Use installed `gyldan-base`/`gyldan-log`/`gyldan-testing` packages, or point
 `GYLDAN_DEPENDENCY_ROOT` at a directory containing those repositories.
 

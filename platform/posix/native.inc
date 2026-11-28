@@ -10,7 +10,6 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -20,9 +19,16 @@ struct IdentityState {
     std::atomic<unsigned> maps{0};
 };
 
-struct LockRecord {
+struct DeferredClose {
     int descriptor = -1;
-    LockRecord *next = nullptr;
+    std::unique_ptr<DeferredClose> next;
+
+    ~DeferredClose() {
+        while (next) {
+            auto head = std::move(next);
+            next = std::move(head->next);
+        }
+    }
 };
 
 namespace {
@@ -51,17 +57,112 @@ std::shared_ptr<IdentityState> identity_state(PhysicalFile id) {
     return result;
 }
 
+PhysicalFile identity_of(const struct stat &status) {
+    return IdentityAccess::physical(
+        {1, static_cast<std::uint64_t>(status.st_dev), static_cast<std::uint64_t>(status.st_ino), 0});
+}
+
 PhysicalFile identify(int fd, const std::filesystem::path &path) {
-    struct stat stat{};
-    if (::fstat(fd, &stat) != 0) {
+    struct stat status{};
+    if (::fstat(fd, &status) != 0) {
         native_error(IoFault::physical, path);
     }
-    return IdentityAccess::physical(
-        {1, static_cast<std::uint64_t>(stat.st_dev), static_cast<std::uint64_t>(stat.st_ino), 0});
+    return identity_of(status);
 }
 
 pthread_mutex_t fork_mutex = PTHREAD_MUTEX_INITIALIZER;
-LockRecord *locks = nullptr;
+
+struct LockGuard {
+    LockGuard() {
+        ::pthread_mutex_lock(&fork_mutex);
+    }
+    ~LockGuard() {
+        ::pthread_mutex_unlock(&fork_mutex);
+    }
+};
+
+struct RegionHold {
+    LockHold mode;
+    std::size_t count = 1;
+};
+
+struct LockFile {
+    int read_descriptor = -1;
+    int write_descriptor = -1;
+    std::map<off_t, RegionHold> regions;
+    std::unique_ptr<DeferredClose> deferred;
+
+    int &descriptor(FileAccess access) noexcept {
+        return access == FileAccess::read_only ? read_descriptor : write_descriptor;
+    }
+};
+
+// POSIX record locks belong to the process. Track Gyldan's independent owners
+// by inode and region. Keep descriptors on that inode open until the last hold
+// ends, because closing any descriptor would drop all its process locks.
+std::map<PhysicalFile, LockFile> lock_files;
+bool inherited_lock_files = false;
+
+void close_descriptor(int &descriptor) noexcept {
+    if (descriptor >= 0) {
+        ::close(descriptor);
+        descriptor = -1;
+    }
+}
+
+void close_lock_file(LockFile &file) noexcept {
+    close_descriptor(file.read_descriptor);
+    close_descriptor(file.write_descriptor);
+    for (auto *item = file.deferred.get(); item; item = item->next.get()) {
+        close_descriptor(item->descriptor);
+    }
+}
+
+void discard_inherited_locks() {
+    if (inherited_lock_files) {
+        lock_files.clear();
+        inherited_lock_files = false;
+    }
+}
+
+void defer_close(LockFile &file, int descriptor, std::unique_ptr<DeferredClose> node) noexcept {
+    node->descriptor = descriptor;
+    node->next = std::move(file.deferred);
+    file.deferred = std::move(node);
+}
+
+void close_file_descriptor(int descriptor, const std::optional<PhysicalFile> &physical,
+                           std::unique_ptr<DeferredClose> node) noexcept {
+    LockGuard guard;
+    if (!inherited_lock_files && physical) {
+        const auto found = lock_files.find(*physical);
+        if (found != lock_files.end()) {
+            defer_close(found->second, descriptor, std::move(node));
+            return;
+        }
+    }
+    close_descriptor(descriptor);
+}
+
+int set_region(int descriptor, off_t byte, short type) noexcept {
+    struct flock request{};
+    request.l_start = byte;
+    request.l_len = 1;
+    request.l_type = type;
+    request.l_whence = SEEK_SET;
+    int result;
+    do {
+        result = ::fcntl(descriptor, F_SETLK, &request);
+    } while (result != 0 && errno == EINTR);
+    return result;
+}
+
+void drop_unused_lock_file(std::map<PhysicalFile, LockFile>::iterator file) noexcept {
+    if (file->second.regions.empty()) {
+        close_lock_file(file->second);
+        lock_files.erase(file);
+    }
+}
 
 void before_fork() {
     identity_mutex.lock();
@@ -74,12 +175,11 @@ void parent_fork() {
 }
 
 void child_fork() {
-    for (auto *item = locks; item != nullptr; item = item->next) {
-        if (item->descriptor >= 0) {
-            ::close(item->descriptor);
-            item->descriptor = -1;
-        }
+    for (auto &[physical, file] : lock_files) {
+        static_cast<void>(physical);
+        close_lock_file(file);
     }
+    inherited_lock_files = true;
     ::pthread_mutex_unlock(&fork_mutex);
     identity_mutex.unlock();
 }
@@ -108,10 +208,12 @@ struct NativeFile {
     int descriptor = -1;
     std::filesystem::path path;
     std::shared_ptr<IdentityState> identity;
+    std::optional<PhysicalFile> physical;
+    std::unique_ptr<DeferredClose> deferred = std::make_unique<DeferredClose>();
 
     ~NativeFile() {
         if (descriptor >= 0) {
-            ::close(descriptor);
+            close_file_descriptor(descriptor, physical, std::move(deferred));
         }
     }
 };
@@ -128,22 +230,26 @@ struct NativeFolder {
 };
 
 struct NativeLock {
-    LockRecord record;
     std::filesystem::path path;
+    std::optional<PhysicalFile> physical;
+    off_t byte = 0;
+    pid_t process = ::getpid();
 
     ~NativeLock() {
-        ::pthread_mutex_lock(&fork_mutex);
-        auto **item = &locks;
-        while (*item != nullptr && *item != &record) {
-            item = &(*item)->next;
+        if (!physical || process != ::getpid()) {
+            return;
         }
-        if (*item != nullptr) {
-            *item = record.next;
+        LockGuard guard;
+        auto file = lock_files.find(*physical);
+        auto &state = file->second;
+        auto region = state.regions.find(byte);
+        if (--region->second.count == 0) {
+            const auto descriptor =
+                state.write_descriptor >= 0 ? state.write_descriptor : state.read_descriptor;
+            static_cast<void>(set_region(descriptor, byte, F_UNLCK));
+            state.regions.erase(region);
         }
-        if (record.descriptor >= 0) {
-            ::close(record.descriptor);
-        }
-        ::pthread_mutex_unlock(&fork_mutex);
+        drop_unused_lock_file(file);
     }
 };
 
@@ -243,7 +349,8 @@ std::shared_ptr<NativeFile> open_native(const std::shared_ptr<NativeFolder> &fol
     if (!S_ISREG(status.st_mode)) {
         native_error(operation, file->path, EINVAL);
     }
-    file->identity = identity_state(identify(file->descriptor, file->path));
+    file->physical = identity_of(status);
+    file->identity = identity_state(*file->physical);
     return file;
 }
 } // namespace
@@ -280,6 +387,7 @@ NativeOperations::file_handle NativeOperations::open_append(const std::filesyste
     if (file->descriptor < 0) {
         native_error(IoFault::open_file, path);
     }
+    file->physical = identify(file->descriptor, file->path);
     return file;
 }
 
@@ -405,38 +513,77 @@ bool NativeOperations::mapped(const file_handle &file) noexcept {
 
 NativeOperations::lock_handle NativeOperations::lock(const folder_handle &folder,
                                                      const std::filesystem::path &name,
-                                                     LockHold hold) {
+                                                     LockOptions options) {
     prepare_process();
     auto result = std::make_shared<NativeLock>();
     result->path = folder->path / name;
-    ::pthread_mutex_lock(&fork_mutex);
-    result->record.descriptor =
-        ::openat(folder->descriptor, name.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    const int open_error = errno;
-    if (result->record.descriptor >= 0) {
-        result->record.next = locks;
-        locks = &result->record;
+    result->byte = offset(base::NumberAccess::raw(options.offset));
+    LockGuard guard;
+    discard_inherited_locks();
+    struct stat named{};
+    auto file = lock_files.end();
+    if (::fstatat(folder->descriptor, name.c_str(), &named, 0) == 0) {
+        file = lock_files.find(identity_of(named));
     }
-    ::pthread_mutex_unlock(&fork_mutex);
-    if (result->record.descriptor < 0) {
-        native_error(IoFault::acquire_lock, result->path, open_error);
+    if (file == lock_files.end() || file->second.descriptor(options.access) < 0) {
+        auto extra = std::make_unique<DeferredClose>();
+        const auto read_only = options.access == FileAccess::read_only;
+        const auto flags = (read_only ? O_RDONLY : (O_RDWR | O_CREAT)) | O_CLOEXEC;
+        int opened = ::openat(folder->descriptor, name.c_str(), flags, 0644);
+        if (opened < 0) {
+            const auto code = errno;
+            if (read_only && code == ENOENT) {
+                throw NotFound(IoSubject::file(result->path));
+            }
+            native_error(IoFault::acquire_lock, result->path, code);
+        }
+        try {
+            const auto physical = identify(opened, result->path);
+            file = lock_files.try_emplace(physical).first;
+            auto &retained = file->second.descriptor(options.access);
+            if (retained < 0) {
+                retained = opened;
+            } else {
+                defer_close(file->second, opened, std::move(extra));
+            }
+        } catch (...) {
+            close_descriptor(opened);
+            throw;
+        }
     }
-    if (::flock(result->record.descriptor,
-                (hold == LockHold::alone ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
-        const int code = errno;
-        if (code == EWOULDBLOCK || code == EAGAIN) {
+    auto &state = file->second;
+    try {
+        auto [region, first] = state.regions.try_emplace(result->byte, RegionHold{options.hold});
+        if (!first) {
+            if (region->second.mode != LockHold::shared || options.hold != LockHold::shared) {
+                throw LockBusy(IoSubject::file(result->path));
+            }
+            ++region->second.count;
+        } else if (set_region(state.descriptor(options.access), result->byte,
+                              options.hold == LockHold::shared ? F_RDLCK : F_WRLCK) != 0) {
+            const auto code = errno;
+            state.regions.erase(region);
+            if (code != EACCES && code != EAGAIN) {
+                native_error(IoFault::acquire_lock, result->path, code);
+            }
             throw LockBusy(IoSubject::file(result->path));
         }
-        native_error(IoFault::acquire_lock, result->path, code);
+    } catch (...) {
+        drop_unused_lock_file(file);
+        throw;
     }
+    result->physical = file->first;
     return result;
 }
 
 DowngradeReport NativeOperations::share(const lock_handle &lock) {
-    if (::flock(lock->record.descriptor, LOCK_SH | LOCK_NB) != 0) {
+    LockGuard guard;
+    auto &file = lock_files.at(*lock->physical);
+    if (set_region(file.write_descriptor, lock->byte, F_RDLCK) != 0) {
         native_error(IoFault::downgrade_lock, lock->path);
     }
-    return {DowngradeRoute::non_atomic};
+    file.regions.at(lock->byte).mode = LockHold::shared;
+    return {DowngradeRoute::atomic};
 }
 
 namespace {

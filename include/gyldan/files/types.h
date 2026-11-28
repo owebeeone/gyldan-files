@@ -69,7 +69,7 @@ enum class FileUseFault {
     inherited
 };
 enum class MappingUseFault { closed, sync_failed, outside_length, observer_active };
-enum class LockUseFault { not_held, inherited };
+enum class LockUseFault { not_held, inherited, read_only };
 enum class BootIdentityFault { too_long };
 enum class InspectionFault { not_append_only };
 enum class FaultPlanFault { zero_ordinal, byte_cutoff_not_applicable };
@@ -265,6 +265,11 @@ enum class Replacement { replaced, missing, changed };
 enum class Removal { removed, absent };
 enum class LockHold { alone, shared };
 enum class LockStatus { held, released, invalidated, inherited };
+struct LockOptions {
+    LockHold hold = LockHold::alone;
+    base::ByteOffset offset = base::ByteOffset::zero();
+    FileAccess access = FileAccess::read_write;
+};
 enum class MappingAccess { read_only, read_write };
 
 struct ByteRange {

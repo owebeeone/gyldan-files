@@ -208,13 +208,17 @@ class CrashState {
 };
 
 namespace detail {
+struct MemoryLockRegion {
+    unsigned sharers = 0;
+    bool exclusive = false;
+};
+
 struct MemoryFileNode {
     PhysicalFile identity;
     base::Bytes initial, bytes, durable;
     bool overwritten = false, read_only = false;
     std::uint64_t names = 1;
-    unsigned sharers = 0;
-    bool exclusive = false;
+    std::map<base::ByteOffset, MemoryLockRegion> locks;
     FaultSchedule faults;
     std::optional<std::uint64_t> append_limit;
     CallTrace events;
@@ -253,13 +257,21 @@ struct MemoryLock {
     std::shared_ptr<MemoryDirectory> folder;
     std::shared_ptr<MemoryFileNode> node;
     LockHold hold;
+    base::ByteOffset offset = base::ByteOffset::zero();
 
     ~MemoryLock() {
+        if (!node) {
+            return;
+        }
         std::lock_guard guard(folder->domain->mutex);
+        auto region = node->locks.find(offset);
         if (hold == LockHold::alone) {
-            node->exclusive = false;
+            region->second.exclusive = false;
         } else {
-            --node->sharers;
+            --region->second.sharers;
+        }
+        if (!region->second.exclusive && region->second.sharers == 0) {
+            node->locks.erase(region);
         }
     }
 };
@@ -662,9 +674,12 @@ struct MemoryOperations {
     }
 
     static lock_handle lock(const folder_handle &folder, const std::filesystem::path &name,
-                            LockHold hold) {
+                            LockOptions options) {
         std::lock_guard guard(folder->domain->mutex);
         check(folder->node->faults, IoFault::acquire_lock, subject(folder, name));
+        if (options.access == FileAccess::read_only && !folder->node->entries.contains(name)) {
+            throw NotFound(subject(folder, name));
+        }
         auto &node = folder->node->entries[name];
         if (!node) {
             node = std::make_shared<MemoryFileNode>();
@@ -672,17 +687,19 @@ struct MemoryOperations {
             folder->domain->files[node->identity] = node;
             namespace_event(folder, name, node->identity, IoFault::acquire_lock, false, true);
         }
-        if (node->exclusive || (hold == LockHold::alone && node->sharers != 0)) {
+        auto owner = std::make_shared<MemoryLock>();
+        auto &region = node->locks[options.offset];
+        if (region.exclusive || (options.hold == LockHold::alone && region.sharers != 0)) {
             throw LockBusy(subject(folder, name));
         }
-        auto owner = std::make_shared<MemoryLock>();
         owner->folder = folder;
         owner->node = node;
-        owner->hold = hold;
-        if (hold == LockHold::alone) {
-            node->exclusive = true;
+        owner->hold = options.hold;
+        owner->offset = options.offset;
+        if (options.hold == LockHold::alone) {
+            region.exclusive = true;
         } else {
-            ++node->sharers;
+            ++region.sharers;
         }
         return owner;
     }
@@ -691,8 +708,9 @@ struct MemoryOperations {
         std::lock_guard guard(owner->folder->domain->mutex);
         check(owner->folder->node->faults, IoFault::downgrade_lock,
               IoSubject::file(owner->folder->node->path));
-        owner->node->exclusive = false;
-        ++owner->node->sharers;
+        auto &region = owner->node->locks.at(owner->offset);
+        region.exclusive = false;
+        ++region.sharers;
         owner->hold = LockHold::shared;
         return {DowngradeRoute::atomic};
     }

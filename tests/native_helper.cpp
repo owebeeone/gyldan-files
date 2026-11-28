@@ -38,9 +38,14 @@ int main(int argc, char **argv) {
         f::DiskFolders folders;
         auto folder = folders.open(f::FolderPath::from_native(argv[2]));
         const auto name = f::FileName::from_native("shared");
-        if (action == "lock" || action == "shared") {
+        if (action == "lock" || action == "shared" || action == "read-shared") {
             f::DiskLock::name_type key(folder, name);
-            f::DiskLock lock(key, action == "lock" ? f::LockHold::alone : f::LockHold::shared);
+            f::DiskLock lock(
+                key, f::LockOptions{.hold = action == "lock" ? f::LockHold::alone
+                                                             : f::LockHold::shared,
+                                    .offset = b::ByteOffset::at(argc == 4 ? std::stoull(argv[3]) : 0),
+                                    .access = action == "read-shared" ? f::FileAccess::read_only
+                                                                       : f::FileAccess::read_write});
             std::cout << "held" << std::endl;
             std::string input;
             std::getline(std::cin, input);

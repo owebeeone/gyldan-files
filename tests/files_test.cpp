@@ -317,6 +317,38 @@ TYPED_TEST(FileContract, SharedExclusiveAndMovedLockOwnership) {
     EXPECT_EQ(this->folder.open(name("lock")).length(), Count::zero());
 }
 
+TYPED_TEST(FileContract, IndependentRegionsAndReadOnlyOpenUseTheSameLockFile) {
+    using Lock = typename decltype(this->folder)::lock;
+    const auto filename = name("existing-lock");
+    typename Lock::name_type key(this->folder, filename);
+    const f::LockOptions reader_options{.hold = f::LockHold::shared, .offset = Offset::at(1),
+                                         .access = f::FileAccess::read_only};
+    const f::LockOptions format_options{.offset = Offset::at(1)};
+    EXPECT_THROW((Lock{key, reader_options}), f::NotFound);
+    EXPECT_TRUE(this->folder.entries().empty());
+    {
+        Lock writer(key);
+        Lock reader(key, reader_options);
+        Lock peer(key, reader_options);
+        EXPECT_EQ(reader.hold(), f::LockHold::shared);
+        EXPECT_EQ(peer.hold(), f::LockHold::shared);
+        EXPECT_THROW((Lock{key, format_options}), f::LockBusy);
+        writer.make_shared();
+        EXPECT_THROW(Lock{key}, f::LockBusy);
+        writer.release();
+        EXPECT_NO_THROW(Lock{key});
+        reader.release();
+        EXPECT_THROW((Lock{key, format_options}), f::LockBusy);
+    }
+    {
+        Lock format(key, format_options);
+        EXPECT_THROW((Lock{key, reader_options}), f::LockBusy);
+    }
+    this->folder.open(filename).make_read_only();
+    EXPECT_EQ((Lock{key, reader_options}).hold(), f::LockHold::shared);
+    EXPECT_EQ(this->folder.entries().size(), 1U);
+}
+
 TYPED_TEST(FileContract, RacingExclusiveLockHasOneWinner) {
     using Lock = typename decltype(this->folder)::lock;
     typename Lock::name_type key(this->folder, name("lock"));

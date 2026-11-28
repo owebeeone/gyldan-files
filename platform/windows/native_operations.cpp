@@ -125,6 +125,15 @@ struct NativeFolder : Handle {
 
 struct NativeLock : Handle {
     std::filesystem::path path;
+    base::ByteOffset offset = base::ByteOffset::zero();
+
+    OVERLAPPED position() const noexcept {
+        OVERLAPPED result{};
+        const auto byte = base::NumberAccess::raw(offset);
+        result.Offset = static_cast<DWORD>(byte);
+        result.OffsetHigh = static_cast<DWORD>(byte >> 32);
+        return result;
+    }
 };
 
 std::uint64_t NativeOperations::process_number() noexcept {
@@ -597,18 +606,26 @@ bool NativeOperations::mapped(const file_handle &file) noexcept {
 
 NativeOperations::lock_handle NativeOperations::lock(const folder_handle &folder,
                                                      const std::filesystem::path &name,
-                                                     LockHold hold) {
+                                                     LockOptions options) {
     auto result = std::make_shared<NativeLock>();
     result->path = folder->path / name;
-    result->value = ::CreateFileW(result->path.c_str(), GENERIC_READ | GENERIC_WRITE, shares,
-                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    result->offset = options.offset;
+    const auto read_only = options.access == FileAccess::read_only;
+    result->value = ::CreateFileW(result->path.c_str(),
+                                  read_only ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE,
+                                  shares, nullptr, read_only ? OPEN_EXISTING : OPEN_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
     if (result->value == INVALID_HANDLE_VALUE) {
-        fail(IoFault::acquire_lock, result->path);
+        const auto code = ::GetLastError();
+        if (read_only && (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)) {
+            throw NotFound(IoSubject::file(result->path));
+        }
+        fail(IoFault::acquire_lock, result->path, code);
     }
-    OVERLAPPED position{};
+    auto position = result->position();
     if (!::LockFileEx(result->value,
                       LOCKFILE_FAIL_IMMEDIATELY |
-                          (hold == LockHold::alone ? LOCKFILE_EXCLUSIVE_LOCK : 0),
+                          (options.hold == LockHold::alone ? LOCKFILE_EXCLUSIVE_LOCK : 0),
                       0, 1, 0, &position)) {
         const auto code = ::GetLastError();
         if (code == ERROR_LOCK_VIOLATION) {
@@ -620,7 +637,7 @@ NativeOperations::lock_handle NativeOperations::lock(const folder_handle &folder
 }
 
 DowngradeReport NativeOperations::share(const lock_handle &owner) {
-    OVERLAPPED position{};
+    auto position = owner->position();
     if (!::UnlockFileEx(owner->value, 0, 1, 0, &position)) {
         fail(IoFault::downgrade_lock, owner->path);
     }

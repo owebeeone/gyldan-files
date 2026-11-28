@@ -194,8 +194,9 @@ and a power loss can be simulated exactly.
 - **FILES-36.** Taking a lock makes the lock file if it is not there. A
   failure to open or lock it for any reason other than another holder is an
   I/O error, never "busy".
-- **FILES-37.** A lock file carries exactly one lock. Taking and releasing
-  the lock never change the file's contents or its length.
+- **FILES-37.** A lock is owned by one byte offset in a lock file. A caller
+  can hold disjoint offsets independently, including offsets beyond EOF.
+  Taking and releasing a lock preserve the file's contents and length.
 - **FILES-38.** A lock is refused whatever path the second attempt reaches
   the lock file by: a second name of the file, a symbolic link, or the same
   name in another letter case where the file system ignores case.
@@ -204,7 +205,9 @@ and a power loss can be simulated exactly.
   is refused only while a holder has it alone, and an attempt to take it
   alone is refused while anyone holds it in either way. FILES-30, FILES-32
   to FILES-34 and FILES-36 to FILES-38 hold for a shared hold as for a hold
-  alone.
+  alone. `LockOptions` selects the hold, byte offset, and file access on
+  every platform. Read-only access takes a shared hold on an existing file.
+  An absent file returns `NotFound` without creating it.
 - **FILES-72.** A lock held alone can be made shared in place, by its holder,
   without releasing it first. Where the system makes the change in one step,
   the lock is never free in between. Where it does not, another holder can

@@ -63,7 +63,7 @@ struct NativeOperations {
     static PhysicalFile physical(const file_handle &);
     static NameCount names(const file_handle &);
     static bool mapped(const file_handle &) noexcept;
-    static lock_handle lock(const folder_handle &, const std::filesystem::path &, LockHold);
+    static lock_handle lock(const folder_handle &, const std::filesystem::path &, LockOptions);
     static DowngradeReport share(const lock_handle &);
     static NativeRegion map_file(const file_handle &, base::Alignment, MappingAccess, AddressLimit);
     static NativeRegion reserve(base::ByteCount);

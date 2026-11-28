@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <limits>
 #include <gyldan/files/basic_file.h>
 
 namespace gyldan::files {
@@ -542,14 +543,27 @@ template <class Ops> class BasicLock {
     LockStatus status_ = LockStatus::held;
     ProcessIdentity process_;
 
+    static auto acquire(const LockName<BasicFolder<Ops>> &name, LockOptions options) {
+        if (options.access == FileAccess::read_only && options.hold != LockHold::shared) {
+            throw InvalidLockUse(LockUseFault::read_only);
+        }
+        if (base::NumberAccess::raw(options.offset) >=
+            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            throw base::InvalidArgument(base::ArgumentFault::result_does_not_fit);
+        }
+        return Ops::lock(name.folder_.native_, name.name_.native(), options);
+    }
+
   public:
     using name_type = LockName<BasicFolder<Ops>>;
 
     explicit BasicLock(const name_type &name) : BasicLock(name, LockHold::alone) {}
 
     BasicLock(const name_type &name, LockHold hold)
-        : native_(Ops::lock(name.folder_.native_, name.name_.native(), hold)), hold_(hold),
-          process_(Ops::process()) {}
+        : BasicLock(name, LockOptions{.hold = hold}) {}
+
+    BasicLock(const name_type &name, LockOptions options)
+        : native_(acquire(name, options)), hold_(options.hold), process_(Ops::process()) {}
 
     BasicLock(const BasicLock &) = delete;
     BasicLock &operator=(const BasicLock &) = delete;

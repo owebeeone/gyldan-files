@@ -336,24 +336,17 @@ directory barrier. See [the documentation chain and probe evidence](WINDOWS_DIRE
 
 ## 7. One lock primitive, with explicit fork handling
 
-`DiskLock` owns a separately opened lock-file handle and a shared or exclusive
-hold. Its `name_type` is one value containing the folder and lock filename;
-construction from that value takes the lock exclusively by default, satisfying
-the named-exclusion contract of GEN-60. Taking it is always nonblocking and
-returns a live owner or raises `LockBusy` only for contention. Create the lock
-file if absent without changing an existing file's contents or length. Other
-open/create/lock failures retain their I/O error. Every attempt uses an
-independent open: exclusive holds exclude all others, while shared holds
-coexist within and across processes. Moves transfer ownership; copying,
-descriptor exposure and implicit duplication are prohibited. Closing another
-file handle cannot release the lock. Catalog chooses the lock filename; files
-never derives it from a journal or database path.
+`DiskLock` owns a shared or exclusive hold on one byte of an operational
+lock file. Its `name_type` contains the folder and filename. `LockOptions`
+sets the byte offset, hold mode and file access. The default is an exclusive
+hold at byte zero. Acquisitions are nonblocking and raise `LockBusy` for
+contention. Read-write access creates a missing lock file. Read-only access
+opens an existing file and takes a shared hold. A lock preserves the file's
+contents and length. Moves transfer ownership. Catalog chooses the filename.
 
-The proposed POSIX binding uses `flock` with shared/exclusive and nonblocking flags.
-The Windows binding uses `LockFileEx` with the selected hold and fail-immediately flags
-on a fixed nonempty byte range of a dedicated file. There is one Gyldan
-primitive despite the different OS implementations. Do not introduce POSIX
-process-owned record locks or an auxiliary compatibility lock.
+The POSIX binding uses nonblocking `fcntl(F_SETLK)` record locks. Windows
+uses `LockFileEx` with the fail-immediately flag at the same byte offset.
+Both admit disjoint bytes and enforce the same shared and exclusive holds.
 
 The OS primitive arbitrates by physical file, so hard links, symbolic links
 and case aliases reach the same lock. Per-owner state transitions and memory
@@ -365,19 +358,15 @@ and treat the original hold as possibly lost; its owner gives it up. No
 in-place shared-to-exclusive conversion is exposed. Tests cover failure and
 the intervening-holder case rather than promising atomic downgrade everywhere.
 
-The ownership distinction is essential: [flock's documented semantics](https://www.man7.org/linux/man-pages/man2/flock.2.html)
-associate a lock with its open file description, including duplicated and
-fork-inherited descriptors. It does **not** satisfy FILES-32 by itself.
-Maintain a process-local registry of owned lock descriptors and register
-fork handlers before the first lock is created. Serialize registry changes
-against fork. In the child, close every inherited lock descriptor without
-calling unlock, invalidate its C++ owner, and reset the child's registry.
-No child path may execute the normal explicit-unlock destructor against an
-inherited description. The parent retains its own description and lock.
-Child callbacks use preallocated registry storage and async-signal-safe
-operations; they do not allocate or log. Every file, folder, lock, mapping and
-section handle is noninheritable across program launch; POSIX descriptors use
-close-on-exec at creation. This includes resources acquired on failure paths.
+POSIX record locks belong to a process. The binding tracks each file's
+physical identity and active byte holds so two sessions in one process obey
+the same exclusion as two processes. Closing any descriptor on an inode
+releases that process's locks. Gyldan retains descriptors for the inode
+until its last hold ends. Opens of operational lock files go through this
+binding. The fork handlers serialize with the registry and close inherited
+lock descriptors in the child. The child uses a fresh registry and has no
+authority over the parent's holds. POSIX descriptors use close-on-exec at
+creation.
 
 Windows handles are noninheritable; [LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)
 also documents that inherited handles do not give a child ownership of the

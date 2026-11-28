@@ -35,11 +35,11 @@ def verify_filesystem(root):
     assert filesystem.value.casefold() == expected.casefold(), (expected, filesystem.value, root)
     print(f'Native test filesystem: {filesystem.value}; temporary root: {root}', flush=True)
 
-def child(action, root):
-    return subprocess.Popen([exe, action, str(root)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **spawn_options)
+def child(action, root, *arguments):
+    return subprocess.Popen([exe, action, str(root), *arguments], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **spawn_options)
 
-def held(action, root):
-    proc = child(action, root)
+def held(action, root, *arguments):
+    proc = child(action, root, *arguments)
     assert proc.stdout.readline().strip() == b'held', proc.communicate(timeout=10)
     return proc
 
@@ -101,6 +101,15 @@ with tempfile.TemporaryDirectory(prefix='gyldan-files-') as temp:
     assert rival.returncode == 23
     stop(first)
     stop(second)
+    reader = held('read-shared', root, '1')
+    try:
+        stop(held('lock', root, '0'))
+        rival = child('lock', root, '1')
+        rival.communicate(timeout=10)
+        assert rival.returncode == 23
+    finally:
+        stop(reader)
+    stop(held('lock', root, '1'))
     (root/'shared').write_bytes(bytes(65536))
     for action in ('map-write', 'readonly', 'protect'):
         proc = child(action, root)
