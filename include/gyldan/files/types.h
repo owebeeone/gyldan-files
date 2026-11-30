@@ -244,7 +244,7 @@ enum class SyncRoute { device_barrier, ordinary_sync_fallback };
 struct SyncReport {
     SyncRoute route;
 };
-enum class DirectoryCreationPolicy { required, allow_best_effort };
+enum class DirectoryCreationPolicy { required, allow_best_effort, best_effort_all_filesystems };
 enum class NamespaceSyncRoute { directory_barrier, post_name_file_required, best_effort_refs };
 
 struct NamespaceSyncReport {

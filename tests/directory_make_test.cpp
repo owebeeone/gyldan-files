@@ -199,6 +199,30 @@ TEST_F(DirectoryMake, RefsOptInFlushesTheSameParentsInBothPasses) {
                    std::errc::io_error);
 }
 
+TEST_F(DirectoryMake, BatchPreparationToleratesUnavailableDirectorySync) {
+    Folders folders;
+    fail(f::IoFault::sync_folder, "/a/b", std::errc::operation_not_supported);
+    auto prepared = folders.prepare(path(), f::DirectoryCreationPolicy::best_effort_all_filesystems);
+    EXPECT_EQ(calls(f::IoFault::sync_folder), (std::vector<Path>{"/a/b", "/a", "/"}));
+
+    fail(f::IoFault::sync_folder, "/a/b/c", std::errc::invalid_argument);
+    const auto name = f::FileName::from_native("journal");
+    EXPECT_EQ(prepared.folder.create(name, [](auto &) {}), f::Creation::created);
+    EXPECT_EQ(prepared.folder.entries(), std::vector{name});
+
+    fail(f::IoFault::sync_folder, "/a/b/c", std::errc::io_error);
+    expect_failure([&] { prepared.folder.sync(); }, f::IoFault::sync_folder, "/a/b/c",
+                   std::errc::io_error);
+}
+
+TEST_F(DirectoryMake, BatchPreparationKeepsDirectoryIOErrors) {
+    Folders folders;
+    fail(f::IoFault::sync_folder, "/a/b", std::errc::io_error);
+    expect_failure(
+        [&] { folders.prepare(path(), f::DirectoryCreationPolicy::best_effort_all_filesystems); },
+        f::IoFault::sync_folder, "/a/b", std::errc::io_error);
+}
+
 TEST_F(DirectoryMake, EveryInterruptedCreationCanBeRetriedWithoutInventingDurability) {
     for (const auto &interrupted : std::vector<Path>{"/a", "/a/b", "/a/b/c"}) {
         SCOPED_TRACE(interrupted.string());
