@@ -177,9 +177,6 @@ template <class Ops> class BasicFile {
         if (Ops::mapped(s.native)) {
             throw InvalidFileUse(FileUseFault::mapped);
         }
-        if (s.access != FileAccess::read_write) {
-            throw InvalidFileUse(FileUseFault::read_only);
-        }
         Ops::truncate(s.native, count);
         s.poisoned = false;
     }
