@@ -358,8 +358,9 @@ std::shared_ptr<NativeFile> open_native(const std::shared_ptr<NativeFolder> &fol
 NativeOperations::file_handle NativeOperations::open_file(const folder_handle &folder,
                                                           const std::filesystem::path &name,
                                                           OpenOptions options) {
-    return open_native(folder, name, options.access == FileAccess::read_only ? O_RDONLY : O_RDWR,
-                       IoFault::open_file);
+    const auto access = options.access == FileAccess::read_only ? O_RDONLY : O_RDWR;
+    // Avoid waiting on special files before open_native checks the descriptor's type.
+    return open_native(folder, name, access | O_NONBLOCK, IoFault::open_file);
 }
 
 NativeOperations::file_handle NativeOperations::create_file(const folder_handle &folder,
