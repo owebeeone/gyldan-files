@@ -4,6 +4,7 @@
 #include <gyldan/files/names.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace gyldan::files {
 template <class Ops> class BasicFolder;
@@ -91,6 +92,13 @@ template <class Ops> class BasicFile {
     {
         auto native = Ops::holding(std::move(bytes));
         return BasicFile(std::move(native), IoSubject::file("memory"), FileAccess::read_write);
+    }
+
+    // Return no length if the original name cannot be verified against this pin.
+    std::optional<base::ByteCount> named_length() const
+        requires requires(typename Ops::file_handle handle) { Ops::named_length(handle); }
+    {
+        return Ops::named_length(checked().native);
     }
 
     base::ByteCount length() const {

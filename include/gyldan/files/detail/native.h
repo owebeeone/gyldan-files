@@ -54,6 +54,7 @@ struct NativeOperations {
     sync_directory(const folder_handle &,
                    DirectoryCreationPolicy = DirectoryCreationPolicy::required);
     static base::ByteCount length(const file_handle &);
+    static std::optional<base::ByteCount> named_length(const file_handle &);
     static base::ByteCount read(const file_handle &, base::ByteOffset, std::span<std::uint8_t>);
     static base::ByteCount write(const file_handle &, base::ByteOffset, base::ByteView, IoFault);
     static SyncReport sync_file(const file_handle &);

@@ -509,6 +509,32 @@ NamespaceSyncReport NativeOperations::sync_directory(const folder_handle &folder
                              : NamespaceSyncRoute::directory_barrier};
 }
 
+std::optional<base::ByteCount> NativeOperations::named_length(const file_handle &file) {
+    // FileNameInfo is volume-relative. Only compare unambiguous drive paths
+    // with a single link. Fall back to opening by name for all other cases.
+    std::wstring_view path = file->path.native();
+    if (path.starts_with(L"\\\\?\\")) {
+        path.remove_prefix(4);
+    }
+    if (path.size() < 3 || path[1] != L':' || path[2] != L'\\') {
+        return std::nullopt;
+    }
+    path.remove_prefix(2);
+    FILE_STANDARD_INFO info{};
+    if (!::GetFileInformationByHandleEx(file->value, FileStandardInfo, &info, sizeof(info)) ||
+        info.DeletePending || info.NumberOfLinks != 1) {
+        return std::nullopt;
+    }
+    alignas(FILE_NAME_INFO) std::array<std::byte, 2048> buffer;
+    auto *name = reinterpret_cast<FILE_NAME_INFO *>(buffer.data());
+    if (!::GetFileInformationByHandleEx(file->value, FileNameInfo, name, sizeof(buffer)) ||
+        name->FileNameLength != path.size() * sizeof(wchar_t) ||
+        std::memcmp(name->FileName, path.data(), name->FileNameLength) != 0) {
+        return std::nullopt;
+    }
+    return base::ByteCount::bytes(static_cast<std::uint64_t>(info.EndOfFile.QuadPart));
+}
+
 base::ByteCount NativeOperations::length(const file_handle &file) {
     LARGE_INTEGER value{};
     if (!::GetFileSizeEx(file->value, &value)) {

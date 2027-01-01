@@ -439,6 +439,14 @@ Replacement NativeOperations::replace(const folder_handle &folder,
     return Replacement::replaced;
 }
 
+std::optional<base::ByteCount> NativeOperations::named_length(const file_handle &file) {
+    struct stat status{};
+    if (::stat(file->path.c_str(), &status) != 0 || identity_of(status) != file->physical) {
+        return std::nullopt;
+    }
+    return base::ByteCount::bytes(static_cast<std::uint64_t>(status.st_size));
+}
+
 base::ByteCount NativeOperations::length(const file_handle &file) {
     struct stat status{};
     if (::fstat(file->descriptor, &status) != 0) {
